@@ -2,9 +2,9 @@
   "repo": "SLMAgentsLab/SLMAgents",
   "refresh_cadence": "real-time",
   "tracking_since": "2026-12-06",
-  "updated_at": "2026-12-27T18:55:21Z",
+  "updated_at": "2026-12-27T18:55:31Z",
   "totals": {
-    "unified_total_downloads": 19732,
+    "unified_total_downloads": 19741,
     "recent_30d_downloads": 7442,
     "recent_7d_downloads": 1289,
     "recent_24h_downloads": 1121,
@@ -16,8 +16,8 @@
     "pypi_without_mirrors": 3668,
     "huggingface_all_time": 2515,
     "huggingface_30d": 2496,
-    "ide_plugins_total": 95,
-    "website_installers_total": 840,
+    "ide_plugins_total": 97,
+    "website_installers_total": 847,
     "stars": 5,
     "forks": 2,
     "watchers": 4
@@ -199,17 +199,17 @@
     "extension_id": "slmagents.slmagents-coding-studio",
     "antigravity_plugin_id": "slmagents",
     "version": "0.3.0",
-    "total_downloads": 95,
-    "downloads_30d": 95,
-    "downloads_24h": 12,
+    "total_downloads": 97,
+    "downloads_30d": 97,
+    "downloads_24h": 14,
     "open_vsx_antigravity": 0,
     "vscode_marketplace": 50,
     "vscode_marketplace_gallery": 50,
     "verified_ide_activations": 0,
     "github_releases": 9,
-    "direct_portal": 36,
-    "direct_vscode_vsix": 16,
-    "direct_antigravity_plugin": 17,
+    "direct_portal": 38,
+    "direct_vscode_vsix": 17,
+    "direct_antigravity_plugin": 18,
     "channels": [
       {
         "id": "vscode-marketplace",
@@ -223,7 +223,7 @@
         "id": "direct-and-github",
         "name": "Direct VSIX & Antigravity Bundle",
         "slug": "slmagents.ai + GitHub Releases",
-        "downloads": 45,
+        "downloads": 47,
         "published": true,
         "url": "https://github.com/SLMAgentsLab/SLMAgents/releases"
       },
@@ -241,25 +241,25 @@
     "live": true,
     "storage_backend": "sqlite_wal",
     "instance_id": "4896515f53b1",
-    "updated_at": "2026-12-27T18:55:16Z",
-    "total_downloads": 840,
-    "downloads_30d": 840,
-    "downloads_24h": 345,
-    "macos_installer": 19,
-    "windows_installer": 21,
-    "linux_installer": 16,
-    "agent_installers": 784,
-    "agent_macos": 263,
-    "agent_windows": 273,
-    "agent_linux": 248,
+    "updated_at": "2026-12-27T18:55:31Z",
+    "total_downloads": 847,
+    "downloads_30d": 847,
+    "downloads_24h": 352,
+    "macos_installer": 20,
+    "windows_installer": 22,
+    "linux_installer": 17,
+    "agent_installers": 788,
+    "agent_macos": 265,
+    "agent_windows": 274,
+    "agent_linux": 249,
     "by_agent": {
-      "rag": 36,
+      "rag": 39,
       "summarizer": 36,
       "embeddings_server": 32,
+      "orchestrator": 32,
       "sql": 32,
       "cli": 31,
       "database_migrator": 31,
-      "orchestrator": 31,
       "web_scraper": 31,
       "code_interpreter": 30,
       "data_analyst": 30,
@@ -283,7 +283,7 @@
     },
     "by_page": {
       "direct": 646,
-      "index.html": 194
+      "index.html": 201
     },
     "daily": {
       "2026-12-22": 153,
@@ -291,7 +291,7 @@
       "2026-12-24": 113,
       "2026-12-25": 57,
       "2026-12-26": 237,
-      "2026-12-27": 108
+      "2026-12-27": 115
     },
     "sessions": {
       "14a0ec25111b": {
@@ -355,12 +355,12 @@
         }
       },
       "4896515f53b1": {
-        "macos_installer": 8,
-        "windows_installer": 10,
-        "linux_installer": 7,
-        "agent_macos": 124,
-        "agent_windows": 130,
-        "agent_linux": 117,
+        "macos_installer": 9,
+        "windows_installer": 11,
+        "linux_installer": 8,
+        "agent_macos": 126,
+        "agent_windows": 131,
+        "agent_linux": 118,
         "by_agent": {
           "cli": 13,
           "code_interpreter": 12,
@@ -375,10 +375,10 @@
           "math_agent": 15,
           "meeting_summarizer": 14,
           "memory_manager": 13,
-          "orchestrator": 15,
+          "orchestrator": 16,
           "pdf_chat": 16,
           "pkb_agent": 11,
-          "rag": 18,
+          "rag": 21,
           "search_orchestrator": 12,
           "security_audit": 13,
           "sql": 14,
@@ -392,12 +392,12 @@
         },
         "by_page": {
           "direct": 306,
-          "index.html": 90
+          "index.html": 97
         },
         "daily": {
           "2026-12-25": 51,
           "2026-12-26": 237,
-          "2026-12-27": 108
+          "2026-12-27": 115
         }
       },
       "504b9a08ef71": {
@@ -620,28 +620,28 @@
         "id": "macos-installer",
         "name": "macOS Standalone Installer",
         "slug": ".dmg / .command \u00b7 Apple Silicon & Intel",
-        "downloads": 19,
+        "downloads": 20,
         "url": "#os-installers"
       },
       {
         "id": "windows-installer",
         "name": "Windows 10 / 11 Setup",
         "slug": ".exe \u00b7 64-bit Portable Runtime",
-        "downloads": 21,
+        "downloads": 22,
         "url": "#os-installers"
       },
       {
         "id": "linux-installer",
         "name": "Linux Standalone AppImage",
         "slug": ".AppImage \u00b7 Ubuntu / Debian / Fedora",
-        "downloads": 16,
+        "downloads": 17,
         "url": "#os-installers"
       },
       {
         "id": "agent-installers",
         "name": "Individual Agent + Harness Bundles",
-        "slug": "macOS (263) \u00b7 Win (273) \u00b7 Linux (248)",
-        "downloads": 784,
+        "slug": "macOS (265) \u00b7 Win (274) \u00b7 Linux (249)",
+        "downloads": 788,
         "url": "#os-installers"
       }
     ]
