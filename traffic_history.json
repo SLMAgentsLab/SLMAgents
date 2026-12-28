@@ -2,9 +2,9 @@
   "repo": "SLMAgentsLab/SLMAgents",
   "refresh_cadence": "real-time",
   "tracking_since": "2026-12-06",
-  "updated_at": "2026-12-28T18:22:53Z",
+  "updated_at": "2026-12-28T18:25:05Z",
   "totals": {
-    "unified_total_downloads": 20350,
+    "unified_total_downloads": 20351,
     "recent_30d_downloads": 7553,
     "recent_7d_downloads": 1294,
     "recent_24h_downloads": 217,
@@ -17,7 +17,7 @@
     "huggingface_all_time": 2548,
     "huggingface_30d": 2496,
     "ide_plugins_total": 113,
-    "website_installers_total": 994,
+    "website_installers_total": 995,
     "stars": 6,
     "forks": 2,
     "watchers": 4
@@ -241,11 +241,11 @@
     "live": true,
     "storage_backend": "sqlite_wal",
     "instance_id": "4896515f53b1",
-    "updated_at": "2026-12-28T18:22:45Z",
-    "total_downloads": 994,
-    "downloads_30d": 994,
-    "downloads_24h": 262,
-    "macos_installer": 21,
+    "updated_at": "2026-12-28T18:24:56Z",
+    "total_downloads": 995,
+    "downloads_30d": 995,
+    "downloads_24h": 263,
+    "macos_installer": 22,
     "windows_installer": 25,
     "linux_installer": 19,
     "agent_installers": 929,
@@ -282,7 +282,7 @@
       "harness": 6
     },
     "by_page": {
-      "direct": 762,
+      "direct": 763,
       "index.html": 232
     },
     "daily": {
@@ -292,7 +292,7 @@
       "2026-12-25": 57,
       "2026-12-26": 237,
       "2026-12-27": 161,
-      "2026-12-28": 101
+      "2026-12-28": 102
     },
     "sessions": {
       "14a0ec25111b": {
@@ -356,7 +356,7 @@
         }
       },
       "4896515f53b1": {
-        "macos_installer": 10,
+        "macos_installer": 11,
         "windows_installer": 14,
         "linux_installer": 10,
         "agent_macos": 171,
@@ -392,14 +392,14 @@
           "web_scraper": 21
         },
         "by_page": {
-          "direct": 422,
+          "direct": 423,
           "index.html": 128
         },
         "daily": {
           "2026-12-25": 51,
           "2026-12-26": 237,
           "2026-12-27": 161,
-          "2026-12-28": 101
+          "2026-12-28": 102
         }
       },
       "504b9a08ef71": {
@@ -622,7 +622,7 @@
         "id": "macos-installer",
         "name": "macOS Standalone Installer",
         "slug": ".dmg / .command \u00b7 Apple Silicon & Intel",
-        "downloads": 21,
+        "downloads": 22,
         "url": "#os-installers"
       },
       {
