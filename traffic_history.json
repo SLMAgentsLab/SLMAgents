@@ -2,16 +2,16 @@
   "repo": "SLMAgentsLab/SLMAgents",
   "refresh_cadence": "real-time",
   "tracking_since": "2026-12-06",
-  "updated_at": "2026-12-29T11:56:25Z",
+  "updated_at": "2026-12-29T12:26:14Z",
   "totals": {
-    "unified_total_downloads": 20654,
+    "unified_total_downloads": 21297,
     "recent_30d_downloads": 8182,
     "recent_7d_downloads": 360,
     "recent_24h_downloads": 349,
-    "total_clones": 2874,
+    "total_clones": 3517,
     "total_unique_cloners_sum": 909,
     "release_downloads": 6,
-    "github_total": 2881,
+    "github_total": 3524,
     "pypi_with_mirrors": 13876,
     "pypi_without_mirrors": 3708,
     "huggingface_all_time": 2548,
@@ -241,7 +241,7 @@
     "live": true,
     "storage_backend": "sqlite_wal",
     "instance_id": "630ea540037b",
-    "updated_at": "2026-12-29T11:56:17Z",
+    "updated_at": "2026-12-29T12:26:06Z",
     "total_downloads": 1220,
     "downloads_30d": 1220,
     "downloads_24h": 327,
@@ -860,6 +860,10 @@
       "2026-12-27": {
         "count": 1,
         "uniques": 1
+      },
+      "2026-12-28": {
+        "count": 5,
+        "uniques": 1
       }
     },
     "src_4a9575ec5ecd": {
@@ -1246,6 +1250,10 @@
       "2026-12-27": {
         "count": 271,
         "uniques": 101
+      },
+      "2026-12-28": {
+        "count": 638,
+        "uniques": 127
       }
     }
   },
