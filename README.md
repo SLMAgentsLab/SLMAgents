@@ -7,6 +7,10 @@ sdk: docker
 app_port: 7860
 pinned: false
 github_repo: SLMAgentsLab/SLMAgents
+models:
+  - slmagents/SLMAgents-Text2SQL-R1-1.5B-GGUF
+  - slmagents/slm-hspnet-sentence-pointer-onnx
+  - slmagents/slm-hspnet-sentence-pointer-gguf
 ---
 
 # SLMAgents — Autonomous Local AI Agents on Standard CPUs
