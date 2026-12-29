@@ -1,17 +1,17 @@
 {
   "repo": "SLMAgentsLab/SLMAgents",
-  "refresh_cadence": "real-time",
+  "refresh_cadence": "daily",
   "tracking_since": "2026-12-06",
-  "updated_at": "2026-12-29T10:35:34Z",
+  "updated_at": "2026-12-29T11:04:42Z",
   "totals": {
     "unified_total_downloads": 20651,
-    "recent_30d_downloads": 8129,
+    "recent_30d_downloads": 8182,
     "recent_7d_downloads": 360,
-    "recent_24h_downloads": 300,
+    "recent_24h_downloads": 349,
     "total_clones": 2874,
-    "total_unique_cloners_sum": 908,
+    "total_unique_cloners_sum": 909,
     "release_downloads": 6,
-    "github_total": 2881,
+    "github_total": 2880,
     "pypi_with_mirrors": 13876,
     "pypi_without_mirrors": 3708,
     "huggingface_all_time": 2548,
@@ -200,32 +200,22 @@
     "antigravity_plugin_id": "slmagents",
     "version": "0.3.0",
     "total_downloads": 129,
-    "downloads_30d": 129,
-    "downloads_24h": 10,
+    "downloads_30d": 81,
+    "downloads_24h": 0,
     "open_vsx_antigravity": 0,
     "vscode_marketplace": 68,
-    "vscode_marketplace_gallery": 68,
-    "verified_ide_activations": 0,
     "github_releases": 13,
     "direct_portal": 48,
-    "direct_vscode_vsix": 22,
-    "direct_antigravity_plugin": 23,
+    "direct_vscode_vsix": 0,
+    "direct_antigravity_plugin": 0,
     "channels": [
       {
         "id": "vscode-marketplace",
         "name": "VS Code Marketplace",
-        "slug": "slmagents.slmagents-coding-studio \u00b7 v0.3.0",
+        "slug": "slmagents.slmagents-coding-studio",
         "downloads": 68,
         "published": true,
         "url": "https://marketplace.visualstudio.com/items?itemName=slmagents.slmagents-coding-studio"
-      },
-      {
-        "id": "direct-and-github",
-        "name": "Direct VSIX & Antigravity Bundle",
-        "slug": "slmagents.ai + GitHub Releases",
-        "downloads": 61,
-        "published": true,
-        "url": "https://github.com/SLMAgentsLab/SLMAgents/releases"
       },
       {
         "id": "open-vsx",
@@ -234,14 +224,22 @@
         "downloads": 0,
         "published": false,
         "url": "https://open-vsx.org/extension/slmagents/slmagents-coding-studio"
+      },
+      {
+        "id": "direct-and-github",
+        "name": "Direct VSIX & Antigravity Bundle",
+        "slug": "slmagents.ai + GitHub Releases",
+        "downloads": 61,
+        "published": true,
+        "url": "https://github.com/SLMAgentsLab/SLMAgents/releases"
       }
     ]
   },
   "website_installers": {
     "live": true,
     "storage_backend": "sqlite_wal",
-    "instance_id": "630ea540037b",
-    "updated_at": "2026-12-29T10:35:31Z",
+    "instance_id": "acd808491c0f",
+    "updated_at": "2026-12-29T11:04:44Z",
     "total_downloads": 1217,
     "downloads_30d": 1217,
     "downloads_24h": 324,
@@ -678,9 +676,9 @@
   "github_repos": [
     {
       "repo": "SLMAgentsLab/SLMAgents",
-      "clones": 2873,
+      "clones": 2874,
       "releases": 6,
-      "total": 2879
+      "total": 2880
     }
   ],
   "source_daily_clones": {
