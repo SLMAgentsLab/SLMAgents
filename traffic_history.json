@@ -2,9 +2,9 @@
   "repo": "SLMAgentsLab/SLMAgents",
   "refresh_cadence": "real-time",
   "tracking_since": "2026-12-06",
-  "updated_at": "2026-12-29T10:35:13Z",
+  "updated_at": "2026-12-29T10:35:24Z",
   "totals": {
-    "unified_total_downloads": 20634,
+    "unified_total_downloads": 20638,
     "recent_30d_downloads": 8129,
     "recent_7d_downloads": 360,
     "recent_24h_downloads": 300,
@@ -16,8 +16,8 @@
     "pypi_without_mirrors": 3708,
     "huggingface_all_time": 2548,
     "huggingface_30d": 2529,
-    "ide_plugins_total": 127,
-    "website_installers_total": 1202,
+    "ide_plugins_total": 129,
+    "website_installers_total": 1204,
     "stars": 6,
     "forks": 2,
     "watchers": 4
@@ -199,17 +199,17 @@
     "extension_id": "slmagents.slmagents-coding-studio",
     "antigravity_plugin_id": "slmagents",
     "version": "0.3.0",
-    "total_downloads": 127,
-    "downloads_30d": 127,
-    "downloads_24h": 8,
+    "total_downloads": 129,
+    "downloads_30d": 129,
+    "downloads_24h": 10,
     "open_vsx_antigravity": 0,
     "vscode_marketplace": 68,
     "vscode_marketplace_gallery": 68,
     "verified_ide_activations": 0,
     "github_releases": 13,
-    "direct_portal": 46,
-    "direct_vscode_vsix": 21,
-    "direct_antigravity_plugin": 22,
+    "direct_portal": 48,
+    "direct_vscode_vsix": 22,
+    "direct_antigravity_plugin": 23,
     "channels": [
       {
         "id": "vscode-marketplace",
@@ -223,7 +223,7 @@
         "id": "direct-and-github",
         "name": "Direct VSIX & Antigravity Bundle",
         "slug": "slmagents.ai + GitHub Releases",
-        "downloads": 59,
+        "downloads": 61,
         "published": true,
         "url": "https://github.com/SLMAgentsLab/SLMAgents/releases"
       },
@@ -241,13 +241,13 @@
     "live": true,
     "storage_backend": "sqlite_wal",
     "instance_id": "630ea540037b",
-    "updated_at": "2026-12-29T10:35:10Z",
-    "total_downloads": 1202,
-    "downloads_30d": 1202,
-    "downloads_24h": 309,
+    "updated_at": "2026-12-29T10:35:20Z",
+    "total_downloads": 1204,
+    "downloads_30d": 1204,
+    "downloads_24h": 311,
     "macos_installer": 26,
-    "windows_installer": 30,
-    "linux_installer": 24,
+    "windows_installer": 31,
+    "linux_installer": 25,
     "agent_installers": 1122,
     "agent_macos": 375,
     "agent_windows": 390,
@@ -283,7 +283,7 @@
     },
     "by_page": {
       "direct": 884,
-      "index.html": 318
+      "index.html": 320
     },
     "daily": {
       "2026-12-22": 153,
@@ -293,7 +293,7 @@
       "2026-12-26": 237,
       "2026-12-27": 161,
       "2026-12-28": 176,
-      "2026-12-29": 133
+      "2026-12-29": 135
     },
     "sessions": {
       "14a0ec25111b": {
@@ -427,8 +427,8 @@
       },
       "630ea540037b": {
         "macos_installer": 2,
-        "windows_installer": 1,
-        "linux_installer": 2,
+        "windows_installer": 2,
+        "linux_installer": 3,
         "agent_macos": 1,
         "agent_windows": 3,
         "agent_linux": 1,
@@ -439,10 +439,10 @@
         },
         "by_page": {
           "direct": 6,
-          "index.html": 4
+          "index.html": 6
         },
         "daily": {
-          "2026-12-29": 10
+          "2026-12-29": 12
         }
       },
       "6a366a9f42e0": {
@@ -651,14 +651,14 @@
         "id": "windows-installer",
         "name": "Windows 10 / 11 Setup",
         "slug": ".exe \u00b7 64-bit Portable Runtime",
-        "downloads": 30,
+        "downloads": 31,
         "url": "#os-installers"
       },
       {
         "id": "linux-installer",
         "name": "Linux Standalone AppImage",
         "slug": ".AppImage \u00b7 Ubuntu / Debian / Fedora",
-        "downloads": 24,
+        "downloads": 25,
         "url": "#os-installers"
       },
       {
