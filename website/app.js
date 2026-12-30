@@ -5,48 +5,61 @@
   }
   window.__slmAuthFetchInstalled = true;
   const nativeFetch = window.fetch.bind(window);
-  let cachedUiToken = "";
-  let inflightBootstrap = null;
+  const cachedUiTokensByOrigin = {};
+  const inflightBootstrapsByOrigin = {};
 
-  function isSameOriginProtectedApi(input, init) {
+  function isLoopbackHost(h) {
+    return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+  }
+
+  function resolveProtectedTargetOrigin(input, init) {
     const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
-    if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") return null;
     const rawUrl = typeof input === "string" ? input : (input && input.url ? input.url : "");
-    if (!rawUrl) return false;
+    if (!rawUrl) return null;
     try {
       const resolved = new URL(rawUrl, window.location.origin);
-      const isLocalFileBridge = window.location.protocol === "file:" && (resolved.hostname === "localhost" || resolved.hostname === "127.0.0.1");
-      if (resolved.origin !== window.location.origin && !isLocalFileBridge) return false;
-      if (resolved.pathname === "/api/auth/session") return false;
-      return resolved.pathname.startsWith("/api/") || resolved.pathname.startsWith("/v1/");
+      const isLocalFileBridge = window.location.protocol === "file:" && isLoopbackHost(resolved.hostname);
+      const isLoopbackPeer = isLoopbackHost(window.location.hostname) && isLoopbackHost(resolved.hostname);
+      if (resolved.origin !== window.location.origin && !isLocalFileBridge && !isLoopbackPeer) return null;
+      if (resolved.pathname === "/api/auth/session") return null;
+      if (resolved.pathname.startsWith("/api/") || resolved.pathname.startsWith("/v1/")) {
+        return resolved.origin;
+      }
+      return null;
     } catch (e) {
-      return false;
+      return null;
     }
   }
 
-  async function ensureUiToken(forceRefresh) {
-    if (cachedUiToken && !forceRefresh) return cachedUiToken;
-    if (inflightBootstrap && !forceRefresh) return inflightBootstrap;
-    const authUrl = window.location.protocol === "file:" ? "http://localhost:7860/api/auth/session" : "/api/auth/session";
-    inflightBootstrap = nativeFetch(authUrl, { method: "GET", credentials: "same-origin" })
+  async function ensureUiToken(forceRefresh, targetOrigin) {
+    const originKey = targetOrigin || (window.location.protocol === "file:" ? "http://localhost:7860" : window.location.origin);
+    if (cachedUiTokensByOrigin[originKey] && !forceRefresh) return cachedUiTokensByOrigin[originKey];
+    if (inflightBootstrapsByOrigin[originKey] && !forceRefresh) return inflightBootstrapsByOrigin[originKey];
+    const isCrossOriginLoopback = window.location.protocol === "file:" || originKey !== window.location.origin;
+    const authUrl = isCrossOriginLoopback ? `${originKey}/api/auth/session` : "/api/auth/session";
+    const credsMode = isCrossOriginLoopback ? "include" : "same-origin";
+    inflightBootstrapsByOrigin[originKey] = nativeFetch(authUrl, { method: "GET", credentials: credsMode })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        cachedUiToken = (d && d.ui_token) ? String(d.ui_token) : "";
-        inflightBootstrap = null;
-        return cachedUiToken;
+        cachedUiTokensByOrigin[originKey] = (d && d.ui_token) ? String(d.ui_token) : "";
+        delete inflightBootstrapsByOrigin[originKey];
+        return cachedUiTokensByOrigin[originKey];
       })
       .catch(() => {
-        inflightBootstrap = null;
+        delete inflightBootstrapsByOrigin[originKey];
         return "";
       });
-    return inflightBootstrap;
+    return inflightBootstrapsByOrigin[originKey];
   }
 
   window.fetch = async function slmAuthenticatedFetch(input, init) {
-    if (!isSameOriginProtectedApi(input, init)) {
+    const targetOrigin = resolveProtectedTargetOrigin(input, init);
+    if (!targetOrigin) {
       return nativeFetch(input, init);
     }
-    const tok = await ensureUiToken(false);
+    const isCrossOriginLoopback = window.location.protocol === "file:" || targetOrigin !== window.location.origin;
+    const tok = await ensureUiToken(false, targetOrigin);
     const nextInit = Object.assign({}, init || {});
     const hdrs = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined) || {});
     if (tok && !hdrs.has("X-SLM-Token") && !hdrs.has("Authorization")) {
@@ -56,10 +69,10 @@
       hdrs.set("Content-Type", "application/json");
     }
     nextInit.headers = hdrs;
-    if (!nextInit.credentials) nextInit.credentials = "same-origin";
+    if (!nextInit.credentials) nextInit.credentials = isCrossOriginLoopback ? "include" : "same-origin";
     let resp = await nativeFetch(input, nextInit);
     if (resp && resp.status === 401) {
-      const freshTok = await ensureUiToken(true);
+      const freshTok = await ensureUiToken(true, targetOrigin);
       if (freshTok && freshTok !== tok) {
         hdrs.set("X-SLM-Token", freshTok);
         nextInit.headers = hdrs;
@@ -4570,7 +4583,7 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
       const chatEndpoint = getApiEndpoint("/api/chat");
       const candidateEndpoints = [chatEndpoint];
       if (isDesktopSurface || window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") {
-        for (const fallbackUrl of ["http://127.0.0.1:8000/api/chat", "http://127.0.0.1:7860/api/chat"]) {
+        for (const fallbackUrl of ["http://127.0.0.1:7865/api/chat", "http://127.0.0.1:7860/api/chat", "http://127.0.0.1:8000/api/chat"]) {
           if (!candidateEndpoints.includes(fallbackUrl)) {
             candidateEndpoints.push(fallbackUrl);
           }
@@ -4841,6 +4854,8 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
               }
             }
           }
+        } else if (data.type === "ping") {
+          return;
         } else if (data.type === "done" || data.type === "cancelled") {
           finalPayload = data;
         } else if (data.type === "error") {
@@ -4941,7 +4956,7 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
                 break;
               } else if (stData && stData.status === "error") {
                 throw new Error(stData.error || "Execution error");
-              } else if (stData && stData.status === "unknown" && pollAttempt > 8) {
+              } else if (stData && (stData.status === "interrupted" || (stData.status === "unknown" && pollAttempt > 5))) {
                 break;
               }
             }
@@ -4949,6 +4964,97 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
             if (pollErr && pollErr.message && pollErr.message !== "Failed to fetch") {
               throw pollErr;
             }
+          }
+        }
+      }
+
+      // Automatic recovery: if SSE stream dropped before producing any tokens (e.g. server reload or proxy connection reset),
+      // wait for server readiness and transparently re-run once so the user never sees a premature stream termination error.
+      if (!finalPayload && !runWasForceQuit() && (!accumulatedTokens || !accumulatedTokens.trim())) {
+        _handleSseEventPayload({
+          type: "thought",
+          thought: "Reconnecting to CPU engine & resuming request seamlessly..."
+        });
+        let serverReady = false;
+        for (let readyCheck = 0; readyCheck < 8 && !runWasForceQuit(); readyCheck++) {
+          try {
+            const pingResp = await fetch(resolveRunUrl("/api/auth/session"), { cache: "no-store" });
+            if (pingResp && pingResp.ok) {
+              serverReady = true;
+              break;
+            }
+          } catch (_) {}
+          await new Promise(r => setTimeout(r, 650));
+        }
+        if (serverReady && !runWasForceQuit()) {
+          const retryReqId = `${reqId}_recover1`;
+          const retryPayload = Object.assign({}, payload, { req_id: retryReqId });
+          activeRunKey = retryReqId;
+          window.activeHarnessRunId = retryReqId;
+          if (window.activeHarnessRuns[reqId]) {
+            window.activeHarnessRuns[retryReqId] = window.activeHarnessRuns[reqId];
+          }
+          try {
+            let retryResp = null;
+            for (const ep of candidateEndpoints) {
+              try {
+                const cResp = await fetch(ep, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(retryPayload),
+                  signal: abortController.signal
+                });
+                if (cResp.ok) {
+                  retryResp = cResp;
+                  if (ep.startsWith("http://") || ep.startsWith("https://")) {
+                    try { activeApiBase = new URL(ep).origin; } catch (_) {}
+                  }
+                  break;
+                }
+              } catch (reErr) {
+                if (reErr && reErr.name === "AbortError") throw reErr;
+              }
+            }
+            if (retryResp && retryResp.body) {
+              const retryReader = retryResp.body.getReader();
+              window.activeHarnessReader = retryReader;
+              const retryDecoder = new TextDecoder();
+              streamBuffer = "";
+              while (true) {
+                const { done, value } = await retryReader.read();
+                if (value) {
+                  streamBuffer += retryDecoder.decode(value, { stream: !done });
+                  _consumeBufferedSseFrames(Boolean(done));
+                } else if (done) {
+                  streamBuffer += retryDecoder.decode(new Uint8Array(), { stream: false });
+                  _consumeBufferedSseFrames(true);
+                }
+                if (done || finalPayload) break;
+              }
+              if (!finalPayload && !runWasForceQuit()) {
+                for (let rp = 0; rp < 600 && !finalPayload && !runWasForceQuit(); rp++) {
+                  await new Promise(r => setTimeout(r, 400));
+                  try {
+                    const stR = await fetch(resolveRunUrl(`/api/runs/${encodeURIComponent(retryReqId)}/status`));
+                    if (stR.ok) {
+                      const stD = await stR.json();
+                      if (stD && (stD.status === "completed" || stD.status === "cancelled") && stD.payload) {
+                        finalPayload = stD.payload;
+                        break;
+                      } else if (stD && stD.status === "error") {
+                        throw new Error(stD.error || "Execution error");
+                      } else if (stD && (stD.status === "interrupted" || (stD.status === "unknown" && rp > 6))) {
+                        break;
+                      }
+                    }
+                  } catch (rpErr) {
+                    if (rpErr && rpErr.message && rpErr.message !== "Failed to fetch") throw rpErr;
+                  }
+                }
+              }
+            }
+          } finally {
+            delete window.activeHarnessRuns[retryReqId];
           }
         }
       }

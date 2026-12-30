@@ -229,6 +229,8 @@ class TraceStore:
             ids = list(reversed(self._order[-limit:]))
             return [self._traces[i].to_dict() for i in ids if i in self._traces]
 
+    list_recent = recent_traces
+
 
 _GLOBAL_TRACER: Optional[TraceStore] = None
 

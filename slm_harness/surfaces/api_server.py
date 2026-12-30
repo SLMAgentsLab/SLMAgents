@@ -77,8 +77,72 @@ from ..runtime.constrained import extract_and_repair_json
 from ..telemetry import get_trace_store, run_doctor
 
 _RUN_STATE_CACHE: Dict[str, Dict[str, Any]] = {}
+_RUN_STATE_DISK_LOCK = threading.Lock()
 _SESSION_EXEC_LOCKS: Dict[str, threading.Lock] = {}
 _SESSION_EXEC_LOCKS_GUARD = threading.Lock()
+
+
+def _run_state_file_path(run_id: str) -> str:
+    safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", (run_id or "unknown"))[:96]
+    runs_dir = os.path.join(get_config().data_dir, "runs")
+    os.makedirs(runs_dir, exist_ok=True)
+    return os.path.join(runs_dir, f"{safe_id}.json")
+
+
+def _save_run_state(run_id: str, state: Dict[str, Any], persist_disk: bool = True) -> Dict[str, Any]:
+    """Stores JSON-normalized run state in memory and optionally persists atomically to disk across server reloads."""
+    enriched = dict(state)
+    enriched.setdefault("run_id", run_id)
+    enriched["server_pid"] = os.getpid()
+    enriched["updated_at"] = time.time()
+    try:
+        serialized = json.dumps(enriched, ensure_ascii=False, default=str)
+        normalized = json.loads(serialized)
+    except Exception:
+        normalized = {
+            "status": str(enriched.get("status") or "error"),
+            "run_id": run_id,
+            "session_id": str(enriched.get("session_id") or "default_session"),
+            "thoughts": [str(t) for t in (enriched.get("thoughts") or [])],
+            "reasoning": str(enriched.get("reasoning") or ""),
+            "streamed_text": str(enriched.get("streamed_text") or ""),
+            "error": str(enriched.get("error") or ""),
+            "server_pid": os.getpid(),
+            "updated_at": time.time(),
+        }
+        serialized = json.dumps(normalized, ensure_ascii=False)
+    _RUN_STATE_CACHE[run_id] = normalized
+    if persist_disk:
+        try:
+            fpath = _run_state_file_path(run_id)
+            tmp_path = f"{fpath}.tmp.{os.getpid()}.{threading.get_ident()}"
+            with _RUN_STATE_DISK_LOCK:
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    f.write(serialized)
+                os.replace(tmp_path, fpath)
+        except Exception:
+            pass
+    return normalized
+
+
+def _get_run_state(run_id: str) -> Dict[str, Any]:
+    cached = _RUN_STATE_CACHE.get(run_id)
+    if cached:
+        return cached
+    try:
+        fpath = _run_state_file_path(run_id)
+        if os.path.isfile(fpath):
+            with open(fpath, "r", encoding="utf-8") as f:
+                disk_state = json.load(f)
+            if isinstance(disk_state, dict):
+                if disk_state.get("status") == "running" and disk_state.get("server_pid") != os.getpid():
+                    disk_state["status"] = "interrupted"
+                    disk_state["restart_recoverable"] = True
+                _RUN_STATE_CACHE[run_id] = disk_state
+                return disk_state
+    except Exception:
+        pass
+    return {"status": "unknown", "run_id": run_id}
 
 
 def _get_session_exec_lock(session_id: str) -> threading.Lock:
@@ -557,16 +621,20 @@ def build_harness_chat_streaming_response(
     recorded_thoughts: List[str] = []
     recorded_tokens: List[str] = []
     recorded_reasoning: List[str] = []
-    _RUN_STATE_CACHE[run_id] = {
-        "status": "running",
-        "run_id": run_id,
-        "session_id": sid,
-        "started_at": time.time(),
-        "thoughts": [],
-        "reasoning": "",
-        "streamed_text": "",
-        "payload": None,
-    }
+    _save_run_state(
+        run_id,
+        {
+            "status": "running",
+            "run_id": run_id,
+            "session_id": sid,
+            "started_at": time.time(),
+            "thoughts": [],
+            "reasoning": "",
+            "streamed_text": "",
+            "payload": None,
+        },
+        persist_disk=True,
+    )
 
     def _record_run_event(ev: HarnessEvent) -> None:
         if ev.run_id != run_id:
@@ -641,25 +709,29 @@ def build_harness_chat_streaming_response(
                             reason=cancel_reason,
                             total_ms=0.0,
                         )
-                        _RUN_STATE_CACHE[run_id] = {
-                            "status": "cancelled",
-                            "run_id": run_id,
-                            "session_id": sid,
-                            "thoughts": list(recorded_thoughts),
-                            "reasoning": "".join(recorded_reasoning),
-                            "streamed_text": "",
-                            "payload": {
-                                "type": "cancelled",
-                                "event_type": "run_cancelled",
-                                "reason": cancel_reason,
-                                "response": "*(Queued request cancelled before starting)*",
-                                "routed_agent": pinned or "SLMOrchestrator",
-                                "thoughts": list(recorded_thoughts),
-                                "session_id": sid,
-                                "req_id": run_id,
+                        _save_run_state(
+                            run_id,
+                            {
+                                "status": "cancelled",
                                 "run_id": run_id,
+                                "session_id": sid,
+                                "thoughts": list(recorded_thoughts),
+                                "reasoning": "".join(recorded_reasoning),
+                                "streamed_text": "",
+                                "payload": {
+                                    "type": "cancelled",
+                                    "event_type": "run_cancelled",
+                                    "reason": cancel_reason,
+                                    "response": "*(Queued request cancelled before starting)*",
+                                    "routed_agent": pinned or "SLMOrchestrator",
+                                    "thoughts": list(recorded_thoughts),
+                                    "session_id": sid,
+                                    "req_id": run_id,
+                                    "run_id": run_id,
+                                },
                             },
-                        }
+                            persist_disk=True,
+                        )
                         return
                     acquired = sess_lock.acquire(timeout=0.12)
             else:
@@ -668,25 +740,29 @@ def build_harness_chat_streaming_response(
             if pre_ctok.is_cancelled:
                 cancel_reason = pre_ctok.reason or "Cancelled by user"
                 bus.emit(EventType.RUN_CANCELLED, run_id, sid, reason=cancel_reason, total_ms=0.0)
-                _RUN_STATE_CACHE[run_id] = {
-                    "status": "cancelled",
-                    "run_id": run_id,
-                    "session_id": sid,
-                    "thoughts": list(recorded_thoughts),
-                    "reasoning": "".join(recorded_reasoning),
-                    "streamed_text": "",
-                    "payload": {
-                        "type": "cancelled",
-                        "event_type": "run_cancelled",
-                        "reason": cancel_reason,
-                        "response": "*(Generation stopped by user)*",
-                        "routed_agent": pinned or "SLMOrchestrator",
-                        "thoughts": list(recorded_thoughts),
-                        "session_id": sid,
-                        "req_id": run_id,
+                _save_run_state(
+                    run_id,
+                    {
+                        "status": "cancelled",
                         "run_id": run_id,
+                        "session_id": sid,
+                        "thoughts": list(recorded_thoughts),
+                        "reasoning": "".join(recorded_reasoning),
+                        "streamed_text": "",
+                        "payload": {
+                            "type": "cancelled",
+                            "event_type": "run_cancelled",
+                            "reason": cancel_reason,
+                            "response": "*(Generation stopped by user)*",
+                            "routed_agent": pinned or "SLMOrchestrator",
+                            "thoughts": list(recorded_thoughts),
+                            "session_id": sid,
+                            "req_id": run_id,
+                            "run_id": run_id,
+                        },
                     },
-                }
+                    persist_disk=True,
+                )
                 return
 
             file_paths = materialize_web_attachments(sid, attachments)
@@ -740,31 +816,39 @@ def build_harness_chat_streaming_response(
                 "req_id": run_id,
                 "run_id": run_id,
             }
-            _RUN_STATE_CACHE[run_id] = {
-                "status": "cancelled" if getattr(outcome, "cancelled", False) else "completed",
-                "run_id": run_id,
-                "session_id": sid,
-                "thoughts": done_payload["thoughts"],
-                "reasoning": merged_reasoning,
-                "streamed_text": done_payload["response"],
-                "payload": done_payload,
-            }
+            _save_run_state(
+                run_id,
+                {
+                    "status": "cancelled" if getattr(outcome, "cancelled", False) else "completed",
+                    "run_id": run_id,
+                    "session_id": sid,
+                    "thoughts": done_payload["thoughts"],
+                    "reasoning": merged_reasoning,
+                    "streamed_text": done_payload["response"],
+                    "payload": done_payload,
+                },
+                persist_disk=True,
+            )
         except Exception as exc:
             outcome_box["fatal_error"] = str(exc)
-            _RUN_STATE_CACHE[run_id] = {
-                "status": "error",
-                "run_id": run_id,
-                "session_id": sid,
-                "error": str(exc),
-                "payload": {
-                    "type": "error",
-                    "event_type": "run_error",
-                    "error": str(exc),
-                    "session_id": sid,
-                    "req_id": run_id,
+            _save_run_state(
+                run_id,
+                {
+                    "status": "error",
                     "run_id": run_id,
+                    "session_id": sid,
+                    "error": str(exc),
+                    "payload": {
+                        "type": "error",
+                        "event_type": "run_error",
+                        "error": str(exc),
+                        "session_id": sid,
+                        "req_id": run_id,
+                        "run_id": run_id,
+                    },
                 },
-            }
+                persist_disk=True,
+            )
         finally:
             if acquired:
                 try:
@@ -792,7 +876,7 @@ def build_harness_chat_streaming_response(
         cfg = get_config()
 
         def _sse(obj: Dict[str, Any]) -> str:
-            return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
+            return f"data: {json.dumps(obj, ensure_ascii=False, default=str)}\n\n"
 
         # Immediately announce `run_id` so UI Stop / Steer controls bind at t=0ms
         yield _sse(
@@ -1171,6 +1255,7 @@ def build_harness_chat_streaming_response(
                 if not drained and (now_mono - last_keepalive) >= 2.0:
                     last_keepalive = now_mono
                     yield ": keepalive\n\n"
+                    yield _sse({"type": "ping", "run_id": run_id, "ts": round(now_mono, 2)})
                 elif drained:
                     last_keepalive = now_mono
                 await asyncio.sleep(0.005 if drained else 0.01)
@@ -1187,8 +1272,28 @@ def build_harness_chat_streaming_response(
                         "run_id": run_id,
                     }
                 )
-            elif run_id in _RUN_STATE_CACHE and _RUN_STATE_CACHE[run_id].get("payload"):
-                yield _sse(_RUN_STATE_CACHE[run_id]["payload"])
+            else:
+                persisted = _get_run_state(run_id)
+                if persisted.get("payload"):
+                    yield _sse(persisted["payload"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as sse_exc:
+            persisted = _get_run_state(run_id)
+            if persisted.get("status") in ("completed", "cancelled") and persisted.get("payload"):
+                yield _sse(persisted["payload"])
+            else:
+                yield _sse(
+                    {
+                        "type": "error",
+                        "event_type": "run_error",
+                        "error": str(sse_exc),
+                        "thoughts": all_thoughts,
+                        "session_id": sid,
+                        "req_id": run_id,
+                        "run_id": run_id,
+                    }
+                )
         finally:
             # Never cancel the background worker when the window/tab changes or SSE disconnects;
             # let the worker complete and save the turn so the UI can seamlessly resume/poll.
@@ -1523,10 +1628,7 @@ def mount_harness_routes(app: FastAPI) -> None:
 
     @app.get("/api/runs/{run_id}/status")
     async def get_run_status(run_id: str) -> Dict[str, Any]:
-        cached = _RUN_STATE_CACHE.get(run_id)
-        if cached:
-            return cached
-        return {"status": "unknown", "run_id": run_id}
+        return _get_run_state(run_id)
 
     @app.post("/api/runs/{run_id}/cancel")
     async def cancel_run(run_id: str, req: Optional[CancelRunRequest] = None) -> Dict[str, Any]:

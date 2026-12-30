@@ -366,15 +366,33 @@ class CascadeRouter:
                 reasoning_effort=reasoning_effort,
             )
 
-        # --- STAGE 0.5: WSP Nano Orchestrator Gate (Negations, Quoted Payloads, Multi-Agent DAGs & Verbatim HSPNet) ---
+        # --- STAGE 0.5: WSP + Generic Neural Nano Orchestrator Gate (Negations, Quoted Payloads, Multi-Agent DAGs, Deliverable-vs-Topic & HSPNet) ---
         if q and not _WORKSPACE_TOOL_RE.search(q):
             try:
                 from slm_orchestrator.contracts import SLMAGENTS_27_CONTRACTS
-                from slm_orchestrator.nano_engine import NanoOrchestratorEngine
+                from slm_orchestrator.generic_neural_router import extract_clause_deliverable_vector
+                from slm_orchestrator.nano_engine import get_nano_orchestrator_engine
                 from slm_orchestrator.wsp_orchestrator import wsp_extract_clauses_and_topology, wsp_stage0_normalize
 
                 st0 = wsp_stage0_normalize(q)
                 wsp_clauses, neg_spans, topo_kind = wsp_extract_clauses_and_topology(st0)
+                c_deliv_vec = extract_clause_deliverable_vector(
+                    st0.normalized_outer_prompt,
+                    outer_prompt=st0.normalized_outer_prompt,
+                    attachments=[a.name for a in artifacts if getattr(a, "name", "")],
+                )
+                # Catch Deliverable-vs-Topic collisions (e.g. "Write a Python function to solve quadratic equations / parse JSON / build SQL"
+                # or "Explain conceptually how SQL injection / OWASP works") before Stage-1 keyword regexes misroute them!
+                has_deliverable_topic_collision = bool(
+                    (c_deliv_vec[0] >= 0.85 and re.search(r"\b(?:solve|quadratic|equation|integral|derivative|sql|sqlite|select|json|email|git|html)\b", q_low))
+                    or (
+                        c_deliv_vec[15] >= 0.85
+                        and (
+                            bool(_CODING_INTENT_RE.search(q))
+                            or bool(re.search(r"\b(?:sql\s+injection|owasp|vulnerability|git\s+diff|rebase|json|sqlite|derivative|integral|cosine\s+similarity)\b", q_low))
+                        )
+                    )
+                )
                 wants_verbatim_hsp = bool(
                     re.search(r"\b(?:exact\s+verbatim|verbatim\s+.*clause|pinpoint\s+(?:the\s+)?exact)\b", q_low)
                 )
@@ -389,6 +407,7 @@ class CascadeRouter:
                     or topo_kind in ("diamond", "fork", "parallel_fan_in")
                     or wants_verbatim_hsp
                     or has_critic_loop
+                    or has_deliverable_topic_collision
                 )
                 if needs_wsp_orchestrator:
                     cat_27 = [
@@ -397,7 +416,7 @@ class CascadeRouter:
                         if name in SLMAGENTS_27_CONTRACTS
                     ]
                     att_names = [a.name for a in artifacts if getattr(a, "name", "")]
-                    orch_plan = NanoOrchestratorEngine().plan(
+                    orch_plan = get_nano_orchestrator_engine().plan(
                         user_prompt=q,
                         agents=cat_27,
                         reasoning_effort=reasoning_effort,
@@ -616,6 +635,73 @@ class CascadeRouter:
         if len(q.split()) <= 7 and not has_indexed_docs and re.match(r"^(?:hi|hello|hey|thanks|who are you|what can you do)\b", q_low):
             return self._finish(t0, "direct_assistant", forced_mode or ExecutionMode.FAST_DIRECT, "primary", 0.98, "stage1_greeting")
 
+        # --- STAGE 1.5: Trained Pure-CPU SLMAgents-NanoOrchestrator + GenericNeuralAgentRouter (<10ms) ---
+        if q:
+            try:
+                from slm_orchestrator.contracts import SLMAGENTS_27_CONTRACTS
+                from slm_orchestrator.nano_engine import get_nano_orchestrator_engine
+
+                cat_27 = [
+                    {"name": name, "description": SLMAGENTS_27_CONTRACTS[name].description}
+                    for name in EXTENDED_27_AGENT_PROTOTYPES.keys()
+                    if name in SLMAGENTS_27_CONTRACTS
+                ]
+                att_names = [a.name for a in artifacts if getattr(a, "name", "")]
+                if has_active_sqlite and not any(a.lower().endswith((".db", ".sqlite", ".sqlite3")) for a in att_names):
+                    att_names.append("active_session.sqlite")
+                orch_plan = get_nano_orchestrator_engine().plan(
+                    user_prompt=q,
+                    agents=cat_27,
+                    reasoning_effort=reasoning_effort,
+                    attachments=att_names,
+                )
+                if orch_plan and orch_plan.steps:
+                    prim = orch_plan.steps[0].agent
+                    sec = [s.agent for s in orch_plan.steps[1:]]
+                    has_image_art = any(a.kind == "image" for a in artifacts)
+                    has_audio_art = any(a.kind == "audio" for a in artifacts)
+                    has_pdf_art = any(a.kind == "pdf" for a in artifacts)
+                    has_sql_cue = bool(
+                        has_active_sqlite
+                        or re.search(
+                            r"\b(?:sql|sqlite|postgres|postgresql|mysql|database|db|table|tables|schema|alembic|migration|column|columns|foreign\s+key)\b",
+                            q_low,
+                        )
+                    )
+                    prim = self._validate_domain_specialist_guard(
+                        prim,
+                        q_low=q_low,
+                        has_image_art=has_image_art,
+                        has_audio_art=has_audio_art,
+                        has_pdf_art=has_pdf_art,
+                        has_sql_cue=has_sql_cue,
+                        has_indexed_docs=has_indexed_docs,
+                    )
+                    if has_indexed_docs and prim == "direct_assistant":
+                        prim = "slm_rag"
+                    role = EXTENDED_27_AGENT_PROTOTYPES.get(prim, ("primary", ""))[0]
+                    if forced_mode is not None:
+                        nano_mode = forced_mode
+                    elif len(orch_plan.steps) >= 2:
+                        nano_mode = ExecutionMode.PLAN_DAG
+                    elif orch_plan.steps[0].loop_with is not None:
+                        nano_mode = ExecutionMode.EVALUATOR_OPTIMIZER
+                    else:
+                        nano_mode = self._select_mode(prim, q, artifacts)
+                    return RouteDecision(
+                        primary_agent=prim,
+                        mode=nano_mode,
+                        model_role=role,
+                        secondary_agents=sec if nano_mode == ExecutionMode.PLAN_DAG else [],
+                        confidence=0.96,
+                        stage_used="stage1_5_nano_orchestrator",
+                        needs_rag=(prim in ("slm_rag", "slm_pdf", "slm_pkb", "slm_sentence_pointer")),
+                        latency_ms=(time.perf_counter() - t0) * 1000.0,
+                        reasoning_effort=orch_plan.reasoning_effort,
+                    )
+            except Exception:
+                pass
+
         # --- STAGE 2: Calibrated Embedding Prototype Margin Classifier (<12ms) ---
         top_candidates: List[Tuple[str, float]] = []
         try:
@@ -833,7 +919,7 @@ class CascadeRouter:
             return ExecutionMode.PLAN_DAG
         if _WORKSPACE_TOOL_RE.search(query):
             return ExecutionMode.REACT_LOOP
-        if agent in ("slm_code_interpreter", "direct_assistant", "slm_cli_agent", "slm_summarizer", "slm_translation", "slm_email") and is_small_fast_request(query, artifacts):
+        if agent in ("slm_code_interpreter", "direct_assistant", "slm_cli_agent", "slm_summarizer", "slm_translation", "slm_email", "slm_math") and is_small_fast_request(query, artifacts):
             return ExecutionMode.FAST_DIRECT
         if agent in ("slm_text_to_sql", "slm_db_migration", "slm_code_interpreter", "slm_math", "slm_json_cleaner"):
             return ExecutionMode.EVALUATOR_OPTIMIZER

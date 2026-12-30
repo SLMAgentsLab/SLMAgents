@@ -210,6 +210,7 @@ class SLMOrchestrator:
         self.model_path = None
         self.embeddings_server = SLMEmbeddingsServer() if SLMEmbeddingsServer is not None else None
         global _shared_orchestrator_model, _shared_orchestrator_tokenizer
+        self._nano_engine = None
         try:
             self.model_path = self._resolve_model_path(model_path, cache_dir)
             if _shared_orchestrator_model is None:
@@ -224,6 +225,72 @@ class SLMOrchestrator:
             print(f"[SLMOrchestrator] LLM model load skipped ({e}). Using Needle mxbai-embed-large embedding router.", flush=True)
             self.model = None
             self.tokenizer = None
+
+    def _get_nano_engine(self):
+        eng = getattr(self, "_nano_engine", None)
+        if eng is None:
+            from .nano_engine import get_nano_orchestrator_engine
+
+            ckpt_dir = os.environ.get("SLM_NANO_ORCHESTRATOR_DIR")
+            eng = get_nano_orchestrator_engine(checkpoint_dir=ckpt_dir or None)
+            self._nano_engine = eng
+        return eng
+
+    def plan_dag(
+        self,
+        question: str,
+        agents: list = None,
+        reasoning_effort: str = "auto",
+        attachments: list = None,
+        taboo_agents: list = None,
+        feedback: str = "",
+    ):
+        """
+        Plans an ordered multi-agent `OrchestratorPlan` (`PLAN_CONTRACT_V2`) with `low`/`medium`/`high`
+        `<|think|>` reasoning and per-step `expected_input` / `expected_output` contracts.
+        """
+        active_agents = agents or self._default_27_agents()
+        return self._get_nano_engine().plan(
+            user_prompt=question,
+            agents=active_agents,
+            reasoning_effort=reasoning_effort,
+            attachments=attachments or (),
+            taboo_agents=taboo_agents or (),
+            feedback=feedback or "",
+        )
+
+    def execute_plan_with_self_correction(
+        self,
+        question: str,
+        agent_executor: callable,
+        agents: list = None,
+        reasoning_effort: str = "auto",
+        attachments: list = None,
+        max_outer_replans: int = 2,
+    ):
+        """
+        Runs Two-Tier execution (within-agent Plane 7 inner retries + generator<->critic loops +
+        between-agent `<|effort:high|>` `<|taboo|>` suffix re-planning).
+        """
+        active_agents = agents or self._default_27_agents()
+        return self._get_nano_engine().execute_with_self_correction(
+            user_prompt=question,
+            agents=active_agents,
+            agent_executor=agent_executor,
+            reasoning_effort=reasoning_effort,
+            attachments=attachments or (),
+            max_outer_replans=max_outer_replans,
+        )
+
+    @staticmethod
+    def _default_27_agents() -> list:
+        from .contracts import SLMAGENTS_27_CONTRACTS
+
+        return [
+            {"name": c.name, "description": c.description, "accepts": list(c.accepts), "emits": c.emits}
+            for k, c in SLMAGENTS_27_CONTRACTS.items()
+            if k != "slm_orchestrator"
+        ]
             
     def _resolve_model_path(self, model_path=None, cache_dir=None) -> str:
         """
@@ -296,6 +363,22 @@ class SLMOrchestrator:
         agent_names = [a["name"] for a in agents]
         q_lower = (question or "").lower().strip()
         history = kwargs.get("history") or []
+
+        # High-precision NanoOrchestratorEngine routing (permutation-invariant + lexical-trap safe)
+        if not (tools and tool_executor):
+            try:
+                nano_plan = self._get_nano_engine().plan(
+                    user_prompt=question or "",
+                    agents=agents,
+                    reasoning_effort=kwargs.get("reasoning_effort", "auto"),
+                    attachments=kwargs.get("attachments") or (),
+                    taboo_agents=kwargs.get("taboo_agents") or (),
+                    feedback=kwargs.get("feedback") or "",
+                )
+                if nano_plan and nano_plan.steps and nano_plan.steps[0].agent in agent_names:
+                    return nano_plan.steps[0].agent
+            except Exception as nano_err:
+                print(f"[SLMOrchestrator] NanoOrchestratorEngine note: {nano_err}")
         
         # Contextual & Direct Action Follow-up Handler for App Building, Python & Coding
         if any(kw in q_lower for kw in ["python", "code", "script", "fibonacci", "algorithm", "function", "build", "build thos", "build this", "complete app", "code it", "implement", "create script", "write code", "develop"]):
@@ -696,6 +779,15 @@ class SLMOrchestrator:
                 schema_hint = kwargs.get("schema", "CREATE TABLE customers (customer_id INT PRIMARY KEY, customer_name TEXT);\nCREATE TABLE orders (order_id INT PRIMARY KEY, customer_id INT, total_amount NUMERIC, order_date DATE);")
                 return runner.generate_sql(schema=schema_hint, question=query_str, token_callback=token_cb)
                 
+            elif "sentencepointer" in agent_lower or "hspnet" in agent_lower:
+                from slm_sentence_pointer import SLMSentencePointer
+                runner = SLMSentencePointer()
+                docs = kwargs.get("documents") or kwargs.get("chunks") or [query_str]
+                res = runner.answer(query=query_str, documents=docs)
+                if isinstance(res, dict) and res.get("answer"):
+                    return res["answer"]
+                return str(res)
+
             elif "rag" in agent_lower or "retriev" in agent_lower:
                 from slm_rag import SLMRag
                 runner = SLMRag()
@@ -1098,6 +1190,7 @@ class SLMOrchestrator:
                 {"name": "SLMCLIAgent", "description": "Linux shell commands, bash scripts, terminal commands, finding files in directory (/var/log, etc.), tar/gzip file compression, system utilities, and CLI command execution."},
                 {"name": "SLMCodeInterpreter", "description": "Software code generation, writing programming code, code implementation, Python scripts, functions, algorithms, software development, HTML/JS/CSS code, and code creation for any project plan or task."},
                 {"name": "SLMTextToSQL", "description": "Database query generation, SQL queries, database schemas, table joins, and SQL aggregations."},
+                {"name": "SLMSentencePointer", "description": "SLMAgents-HSPNet generation-free pointer-offset extractive RAG for exact verbatim policy spans, clauses, and numeric thresholds."},
                 {"name": "SLMRag", "description": "Document search, grounded PDF/file retrieval, and document Q&A."},
                 {"name": "SLMSummarizer", "description": "Text condensation, article summarization, bullet-point highlights, and TL;DRs."},
                 {"name": "SLMEmail", "description": "Drafting formal outbound email messages, newsletters, subject lines, sending email communications, and email responses."},
@@ -1129,17 +1222,34 @@ class SLMOrchestrator:
                 thought_queue.put(f"💡 Understanding intent: '{elaborated_query[:70]}...'")
             thought_queue.put("Evaluating semantic intent across 26 SLM agents...")
 
-        # 1. Primary agent routing
-        primary_agent = self.route(
-            agents=user_agents,
+        # 1. WSP Nano Orchestrator DAG & Effort Planning (handles 27 agents, negations, temporal order & I/O contracts)
+        req_effort = kwargs.get("reasoning_effort", "auto")
+        req_attachments = kwargs.get("attachments") or ()
+        orch_plan = self.plan_dag(
             question=elaborated_query,
-            system_prompt=system_prompt,
-            user_input=user_input,
-            history=history
+            agents=user_agents,
+            reasoning_effort=req_effort,
+            attachments=req_attachments,
         )
+        valid_agent_names = {a["name"] for a in user_agents}
+        planned_agents = [s.agent for s in orch_plan.steps if s.agent in valid_agent_names]
 
-        # 2. Determine agent collaboration pipeline (SLMTaskPlanner as Step 1)
-        agent_pipeline = self._detect_agent_pipeline(query_str, primary_agent)
+        if planned_agents:
+            primary_agent = planned_agents[0]
+        else:
+            primary_agent = self.route(
+                agents=user_agents,
+                question=elaborated_query,
+                system_prompt=system_prompt,
+                user_input=user_input,
+                history=history,
+            )
+
+        # 2. Determine agent collaboration pipeline (WSP multi-step DAG first, fallback to legacy planner detector)
+        if len(planned_agents) >= 2:
+            agent_pipeline = planned_agents
+        else:
+            agent_pipeline = self._detect_agent_pipeline(query_str, primary_agent)
 
         if thought_queue:
             if agent_pipeline[0] == "SLMTaskPlanner" and len(agent_pipeline) > 1:
@@ -1151,11 +1261,14 @@ class SLMOrchestrator:
 
         trajectory = []
         accumulated_context = ""
+        taboo_agents = []
+        outer_replans = 0
+        max_outer_replans = int(kwargs.get("max_outer_replans", 2))
         
         max_steps = max(1, min(int(kwargs.get("max_steps", 5)), 8))
         for idx, agent_name in enumerate(agent_pipeline[:max_steps]):
             if idx > 0 and thought_queue:
-                prev_agent = agent_pipeline[idx-1]
+                prev_agent = trajectory[-1]["agent"] if trajectory else agent_pipeline[idx-1]
                 thought_queue.put(f"🔄 Inter-Agent Handoff: SLMOrchestrator passing plan & context from {prev_agent} to {agent_name}...")
                 thought_queue.put(f"🎯 Step {idx+1}: Executing {agent_name} on local CPU...")
 
@@ -1171,11 +1284,12 @@ class SLMOrchestrator:
                     hist_text = "\n".join(hist_lines)
                     current_prompt = f"[Prior Conversation History]:\n{hist_text}\n\n[Current Task]:\n{current_prompt}"
 
-            if accumulated_context:
-                current_prompt = f"{current_prompt}\n\n[Context & Output from Upstream Agent ({agent_pipeline[idx-1]})]:\n{accumulated_context}"
+            if accumulated_context and trajectory:
+                current_prompt = f"{current_prompt}\n\n[Context & Output from Upstream Agent ({trajectory[-1]['agent']})]:\n{accumulated_context}"
 
+            active_agent = agent_name
             agent_output = self._dispatch_single_agent(
-                agent_name=agent_name,
+                agent_name=active_agent,
                 query_str=current_prompt,
                 agent_registry=agent_registry,
                 system_prompt=system_prompt,
@@ -1184,14 +1298,51 @@ class SLMOrchestrator:
                 **kwargs
             )
 
+            # Tier-2 WSP `<|taboo|>` Live Self-Correction on step execution failure
+            while (
+                str(agent_output).strip().startswith(("ERROR:", "MODALITY_ERROR:", "NO_TEXT_LAYER:", "UNSUPPORTED_INPUT:", "SQLITE_ERROR:"))
+                and outer_replans < max_outer_replans
+            ):
+                outer_replans += 1
+                if active_agent not in taboo_agents:
+                    taboo_agents.append(active_agent)
+                fb_msg = f"Step s{idx+1} ({active_agent}) failed: {str(agent_output)[:200]}"
+                repair_plan = self.plan_dag(
+                    question=query_str,
+                    agents=user_agents,
+                    reasoning_effort="high",
+                    attachments=req_attachments,
+                    taboo_agents=taboo_agents,
+                    feedback=fb_msg,
+                )
+                cand_rep = next(
+                    (s.agent for s in repair_plan.steps if s.agent in valid_agent_names and s.agent not in taboo_agents),
+                    None,
+                )
+                if not cand_rep:
+                    break
+                if thought_queue:
+                    thought_queue.put(f"♻️ Self-Correction (HIGH): {active_agent} failed -> rerouting step {idx+1} to {cand_rep}")
+                active_agent = cand_rep
+                agent_output = self._dispatch_single_agent(
+                    agent_name=active_agent,
+                    query_str=current_prompt,
+                    agent_registry=agent_registry,
+                    system_prompt=system_prompt,
+                    user_input=user_input,
+                    token_callback=token_callback,
+                    **kwargs
+                )
+
+            step_ok = not str(agent_output).strip().startswith(("ERROR:", "MODALITY_ERROR:", "NO_TEXT_LAYER:", "UNSUPPORTED_INPUT:", "SQLITE_ERROR:"))
             trajectory.append({
-                "agent": agent_name,
+                "agent": active_agent,
                 "output": agent_output,
-                "success": not str(agent_output).startswith("ERROR:")
+                "success": step_ok,
             })
-            if str(agent_output).startswith("ERROR:"):
+            if not step_ok:
                 break
-            accumulated_context += f"\n\n--- Output from {agent_name} ---\n{agent_output}"
+            accumulated_context += f"\n\n--- Output from {active_agent} ---\n{agent_output}"
 
         # 3. Format and evaluate final collaborative response
         evaluator = OrchestratorEvaluator()
@@ -1214,5 +1365,7 @@ class SLMOrchestrator:
             "routed_agent": routed_str,
             "response": final_response,
             "trajectory": trajectory,
+            "plan": orch_plan.to_plan_dict(),
+            "reasoning_effort": orch_plan.reasoning_effort,
             "status": "error" if pipeline_failed else "success"
         }

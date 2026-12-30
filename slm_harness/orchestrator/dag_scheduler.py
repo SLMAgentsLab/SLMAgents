@@ -21,6 +21,10 @@ class DAGNode:
     agent: str
     instruction: str
     depends_on: List[str] = field(default_factory=list)
+    order: int = 1
+    expected_input: Optional[Dict[str, Any]] = None
+    expected_output: Optional[Dict[str, Any]] = None
+    loop_with: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -64,15 +68,32 @@ class DAGScheduler:
     """Compiles and executes bounded 2-4 node `PLAN_DAG` workflows on CPU."""
 
     ALLOWED_AGENTS = [
+        "slm_sentence_pointer",
         "slm_rag",
         "slm_text_to_sql",
-        "slm_data",
         "slm_code_interpreter",
+        "slm_data",
         "slm_math",
+        "slm_cli_agent",
+        "slm_document_parser",
+        "slm_pdf",
+        "slm_vision_parser",
+        "slm_voice",
+        "slm_db_migration",
+        "slm_git_repo_manager",
+        "slm_json_cleaner",
+        "slm_security",
+        "slm_embeddings",
+        "slm_pkb",
+        "slm_memory",
+        "slm_task_planner",
         "slm_summarizer",
         "slm_email",
-        "slm_security",
-        "slm_json_cleaner",
+        "slm_meeting",
+        "slm_translation",
+        "slm_web_agent",
+        "slm_web_scraper",
+        "slm_search_orchestrator",
         "direct_assistant",
     ]
 
@@ -81,7 +102,47 @@ class DAGScheduler:
         user_query: str,
         attached_summary: str = "",
         cancel_token: Optional[CancellationToken] = None,
+        reasoning_effort: str = "auto",
+        attachments: Sequence[str] = (),
+        custom_agents: Optional[Sequence[Dict[str, Any]]] = None,
+        taboo_agents: Sequence[str] = (),
+        feedback: str = "",
     ) -> List[DAGNode]:
+        # Fast Pure-CPU NanoOrchestratorEngine path (`PLAN_CONTRACT_V2` with I/O contracts & effort control)
+        try:
+            from slm_orchestrator.contracts import SLMAGENTS_27_CONTRACTS
+            from slm_orchestrator.nano_engine import get_nano_orchestrator_engine
+
+            catalog_list = list(custom_agents) if custom_agents else [
+                {"name": name, "description": SLMAGENTS_27_CONTRACTS[name].description}
+                for name in self.ALLOWED_AGENTS
+                if name in SLMAGENTS_27_CONTRACTS
+            ]
+            engine = get_nano_orchestrator_engine()
+            orch_plan = engine.plan(
+                user_prompt=user_query,
+                agents=catalog_list,
+                reasoning_effort=reasoning_effort,
+                attachments=attachments,
+                taboo_agents=taboo_agents,
+                feedback=feedback,
+            )
+            if orch_plan and orch_plan.steps:
+                return [
+                    DAGNode(
+                        node_id=st.step_id,
+                        agent=st.agent,
+                        instruction=st.task,
+                        depends_on=list(st.depends_on),
+                        order=st.order,
+                        expected_input=st.expected_input.to_dict(),
+                        expected_output=st.expected_output.to_dict(),
+                        loop_with=st.loop_with.to_dict() if st.loop_with else None,
+                    )
+                    for st in orch_plan.steps
+                ]
+        except Exception:
+            pass
         rt = get_runtime()
         sys_msg = (
             "Decompose the user's multi-step request into 2 to 4 concise DAG steps in JSON.\n"
@@ -129,18 +190,64 @@ class DAGScheduler:
         nodes: Sequence[DAGNode],
         node_executor: Callable[[DAGNode, List[HandoffEnvelope]], HandoffEnvelope],
         cancel_token: Optional[CancellationToken] = None,
+        user_query: str = "",
+        attachments: Sequence[str] = (),
+        allow_self_correction: bool = False,
+        max_outer_replans: int = 2,
     ) -> List[HandoffEnvelope]:
         completed: Dict[str, HandoffEnvelope] = {}
         ordered_outputs: List[HandoffEnvelope] = []
+        taboo_agents: List[str] = []
+        outer_replans = 0
 
         for node in nodes:
             if cancel_token is not None:
                 cancel_token.check()
             upstream = [completed[d] for d in node.depends_on if d in completed]
-            # If node had no explicit depends_on after s1, pass immediate predecessor for continuity
-            if not upstream and ordered_outputs:
+            # If node had no explicit depends_on after s1 (and is in a later wave), pass immediate predecessor
+            if not upstream and ordered_outputs and getattr(node, "order", 1) > 1:
                 upstream = [ordered_outputs[-1]]
+            elif not upstream and ordered_outputs and len(nodes) == 2 and node.depends_on:
+                upstream = [ordered_outputs[-1]]
+
             env = node_executor(node, upstream)
+
+            # Tier-2 `<|taboo|>` Surgical Node Self-Correction when Plane 7 marks `env.verified == False`
+            while (
+                allow_self_correction
+                and not env.verified
+                and outer_replans < max_outer_replans
+            ):
+                outer_replans += 1
+                if node.agent not in taboo_agents:
+                    taboo_agents.append(node.agent)
+                fb = (
+                    f"Step {node.node_id} ({node.agent}) failed verification: "
+                    f"{env.output_text[:200] or env.summary[:200]}"
+                )
+                repair_nodes = self.build_plan(
+                    user_query=node.instruction or user_query,
+                    cancel_token=cancel_token,
+                    reasoning_effort="high",
+                    attachments=attachments,
+                    taboo_agents=taboo_agents,
+                    feedback=fb,
+                )
+                if not repair_nodes or repair_nodes[0].agent in taboo_agents:
+                    break
+                rep = repair_nodes[0]
+                node = DAGNode(
+                    node_id=node.node_id,
+                    agent=rep.agent,
+                    instruction=node.instruction,
+                    depends_on=node.depends_on,
+                    order=node.order,
+                    expected_input=rep.expected_input,
+                    expected_output=rep.expected_output,
+                    loop_with=rep.loop_with,
+                )
+                env = node_executor(node, upstream)
+
             completed[node.node_id] = env
             ordered_outputs.append(env)
 
