@@ -355,17 +355,17 @@ class HarnessConfig:
                     return ["qwen3-8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-gguf"]
                 return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-gguf"]
             # medium
-            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-onnx"]
+            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-gguf", "qwen3.5-0.8b-onnx"]
 
         # primary / general
         if effort == "low":
             return ["qwen3.5-0.8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-onnx"]
         if effort == "high":
             if available_ram_mb >= 5400:
-                return ["qwen3-8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf"]
-            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf", "qwen3.5-0.8b-onnx"]
+                return ["qwen3-8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf"]
+            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf", "qwen3.5-0.8b-onnx"]
         # medium
-        return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-onnx"]
+        return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf", "qwen3.5-0.8b-onnx"]
 
     @staticmethod
     def _has_weights_at(spec: ModelSpec, base_dir: str) -> bool:

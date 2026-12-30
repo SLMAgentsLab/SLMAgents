@@ -268,13 +268,17 @@ class GGUFCPUBackend:
             req.cancel_token.check()
 
         rel_low = (getattr(self.spec, "rel_path", "") or "").lower()
-        is_qwen3_hybrid = "qwen3" in self.spec.model_id.lower() and "instruct" not in rel_low
+        mid_low = self.spec.model_id.lower()
+        is_sub_1b = "0.8b" in mid_low or "0.8b" in rel_low
+        is_qwen3_hybrid = "qwen3" in mid_low and "instruct" not in rel_low
+        # Sub-1.5B models (`Qwen3.5-0.8B`) degenerate inside open-ended `<think>` monologues; seed `<think></think>` so answers stream cleanly
+        eff_thinking = bool(req.enable_thinking and not is_sub_1b)
         prompt_str = (
             req.prompt
             if req.prompt is not None
             else format_chatml_prompt(
                 req.messages or [],
-                enable_thinking=req.enable_thinking,
+                enable_thinking=eff_thinking,
                 is_qwen3_hybrid=is_qwen3_hybrid,
                 grammar=req.grammar,
             )
@@ -311,7 +315,10 @@ class GGUFCPUBackend:
             self.llm.draft_model = self._prompt_lookup if grammar_obj is None else None
 
             stop_list = list(DEFAULT_STOP_STRINGS) + list(req.stop or [])
-            splitter = IncrementalStreamSplitter(stop_list)
+            splitter = IncrementalStreamSplitter(
+                stop_list,
+                initial_in_think=prompt_str.rstrip().endswith("<think>"),
+            )
 
             stopping_criteria = None
             if req.cancel_token is not None and StoppingCriteriaList is not None:
@@ -326,13 +333,14 @@ class GGUFCPUBackend:
             comp_tokens = 0
             finish_reason = "stop"
 
+            eff_repeat_penalty = max(1.12, float(req.repetition_penalty)) if is_sub_1b else float(req.repetition_penalty)
             kwargs: dict[str, Any] = {
                 "prompt": prompt_str,
                 "max_tokens": max_new,
                 "temperature": float(req.temperature),
                 "top_p": float(req.top_p),
                 "top_k": int(req.top_k),
-                "repeat_penalty": float(req.repetition_penalty),
+                "repeat_penalty": eff_repeat_penalty,
                 "stop": stop_list,
                 "stream": True,
             }

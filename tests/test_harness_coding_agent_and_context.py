@@ -42,10 +42,11 @@ def _make_gen(text: str, model_id: str = "qwen3-4b-gguf", backend: str = "gguf")
 
 class TestHarnessCodingAgentAndContext(unittest.TestCase):
     def test_01_core_prompt_is_lean_and_quality_critic_blocks_unrequested_slides_and_leaks(self) -> None:
-        # CORE_SYSTEM_PROMPT must NOT inject Slide 1 / PPT deck / Resume boilerplate on every turn
+        # CORE_SYSTEM_PROMPT must NOT inject Slide 1 / PPT deck / Resume boilerplate or creator identity lines
         self.assertNotIn("### Slide 1", CORE_SYSTEM_PROMPT)
         self.assertNotIn("<!-- DOCUMENT_START -->", CORE_SYSTEM_PROMPT)
-        self.assertIn("Suryaprakash", CORE_SYSTEM_PROMPT)
+        self.assertNotIn("suryaprakash", CORE_SYSTEM_PROMPT.lower())
+        self.assertNotIn("built by", CORE_SYSTEM_PROMPT.lower())
 
         # Exact reproduction of the user's reported PPT/zero-template hallucination
         bad_slide_hallucination = (

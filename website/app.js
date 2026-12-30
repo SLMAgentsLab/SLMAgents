@@ -2743,11 +2743,11 @@ function renderCurrentSessionMessages() {
             <span>${escapeHtmlSafe(session._liveRoutedAgent || "Reasoning & Routing...")}</span>
           </span>
         </div>
-        <div class="live-engine-card">
-          <div class="live-engine-header" onclick="this.parentElement.classList.toggle('collapsed')">
+        <div class="live-engine-card collapsed">
+          <div class="live-engine-header" onclick="this.parentElement.classList.toggle('collapsed')" title="Click to expand or collapse Thought Process">
             <div class="live-engine-title-wrap">
               <div class="step-spinner"></div>
-              <span class="live-engine-title live-thought-title">Working...</span>
+              <span class="live-engine-title live-thought-title">Thought Process</span>
               <span class="live-engine-step-count">${thoughts.length} ${thoughts.length === 1 ? 'step' : 'steps'}</span>
             </div>
             <div style="display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;">
@@ -3049,11 +3049,11 @@ function appendMessageElementToViewport(role, text, attachments = [], routedAgen
     if (thoughts && thoughts.length > 0) {
       const cleanThoughts = dedupeThoughtSteps(thoughts);
       const reasoning = document.createElement("div");
-      reasoning.className = "thought-accordion open";
+      reasoning.className = "thought-accordion";
       reasoning.innerHTML = `
-        <div class="thought-header" onclick="this.parentElement.classList.toggle('open')">
+        <div class="thought-header" onclick="this.parentElement.classList.toggle('open')" title="Click to expand or collapse Thought Process">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
-          <span>Thought Process (${cleanThoughts.length} steps)</span>
+          <span>Thought Process (${cleanThoughts.length} ${cleanThoughts.length === 1 ? "step" : "steps"})</span>
           <svg class="thought-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
         </div>
         <div class="thought-content">
@@ -4443,11 +4443,11 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
             <span>Reasoning &amp; Routing...</span>
           </span>
         </div>
-        <div class="live-engine-card">
-          <div class="live-engine-header" onclick="this.parentElement.classList.toggle('collapsed')">
+        <div class="live-engine-card collapsed">
+          <div class="live-engine-header" onclick="this.parentElement.classList.toggle('collapsed')" title="Click to expand or collapse Thought Process">
             <div class="live-engine-title-wrap">
               <div class="step-spinner"></div>
-              <span class="live-engine-title live-thought-title">Working...</span>
+              <span class="live-engine-title live-thought-title">Thought Process</span>
               <span class="live-engine-step-count">1 step</span>
             </div>
             <div style="display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;">
@@ -4515,7 +4515,7 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
       let forcedMode = "";
       let selectedEffort = window.currentReasoningEffort || localStorage.getItem("slm_reasoning_effort") || "high";
       let selectedHarnessMode = window.currentHarnessInteractionMode || localStorage.getItem("slm_harness_interaction_mode") || "agent";
-      let webSearchFlag = window.isWebSearchEnabled !== false;
+      let webSearchFlag = Boolean(window.isWebSearchEnabled);
       if (cleanMsg.toLowerCase().startsWith("/ask ")) {
         cleanMsg = cleanMsg.slice(5).trim();
         selectedHarnessMode = "ask";
@@ -4714,7 +4714,8 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
               const liveTimeline = activeRow.querySelector(".live-step-timeline");
               const livePill = activeRow.querySelector(".live-routed-pill");
               if (liveTitle) {
-                liveTitle.textContent = "Working...";
+                const previewStep = cleanThought.length > 68 ? `${cleanThought.slice(0, 68)}...` : cleanThought;
+                liveTitle.textContent = `Thought Process · ${previewStep}`;
               }
               if (stepCountEl) {
                 const count = accumulatedThoughts.length;
@@ -4770,13 +4771,13 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
             if (currentSessionId === targetSessionId) {
               const activeRow = document.querySelector(`.typing-indicator-row[data-req-id="${reqId}"]`);
               if (activeRow) {
-                const cardEl = activeRow.querySelector(".live-engine-card");
-                if (cardEl) {
-                  let rBox = cardEl.querySelector(".live-reasoning-box");
+                const timelineEl = activeRow.querySelector(".live-step-timeline") || activeRow.querySelector(".live-engine-card");
+                if (timelineEl) {
+                  let rBox = timelineEl.querySelector(".live-reasoning-box");
                   if (!rBox) {
                     rBox = document.createElement("div");
                     rBox.className = "live-reasoning-box";
-                    cardEl.appendChild(rBox);
+                    timelineEl.appendChild(rBox);
                   }
                   rBox.textContent = accumulatedReasoning;
                   rBox.scrollTop = rBox.scrollHeight;
@@ -5102,14 +5103,29 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
         const matchedThinks = rawResp.match(/<think>[\s\S]*?<\/think>/gi) || [];
         matchedThinks.forEach(blk => {
           const inner = blk.replace(/<\/?think>/gi, "").trim();
-          if (inner) extractedThoughts.push(`🧠 Step-by-Step CoT Reasoning:\n${inner}`);
+          if (inner) extractedThoughts.push(`Model Reasoning:\n${inner}`);
         });
         rawResp = rawResp.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\/?think>/gi, "").trim();
-      } else if (typeof rawResp === "string" && rawResp.includes("</think>")) {
-        rawResp = rawResp.replace(/<\/?think>/gi, "").trim();
+      } else if (typeof rawResp === "string" && rawResp.toLowerCase().includes("</think>")) {
+        const closeIdx = rawResp.toLowerCase().indexOf("</think>");
+        const preThink = rawResp.slice(0, closeIdx).trim();
+        if (preThink) extractedThoughts.push(`Model Reasoning:\n${preThink}`);
+        rawResp = rawResp.slice(closeIdx + "</think>".length).replace(/<\/?think>/gi, "").trim();
+      }
+      if (typeof rawResp === "string" && /^\s*Thinking\s+Process\s*:/i.test(rawResp)) {
+        const tpSplit = rawResp.match(/^\s*Thinking\s+Process\s*:\s*\n([\s\S]+?)(?=\n(?:```|#{1,3}\s+(?!Analyze|Step|Draft|Refine|Final\s+Plan)|Here(?:'s|\s+is)\s+))/i);
+        if (tpSplit) {
+          const tpInner = tpSplit[1].trim();
+          if (tpInner) extractedThoughts.push(`Model Reasoning:\n${tpInner}`);
+          rawResp = rawResp.slice(tpSplit[0].length).trim();
+        } else {
+          const tpOnly = rawResp.replace(/^\s*Thinking\s+Process\s*:\s*/i, "").trim();
+          if (tpOnly) extractedThoughts.push(`Model Reasoning:\n${tpOnly}`);
+          rawResp = "";
+        }
       }
       if (mergedReasoningTxt && !extractedThoughts.some(t => t.includes("Reasoning"))) {
-        extractedThoughts.push(`🧠 Model Reasoning:\n${mergedReasoningTxt}`);
+        extractedThoughts.push(`Model Reasoning:\n${mergedReasoningTxt}`);
       }
       if (!rawResp && mergedReasoningTxt) {
         rawResp = `### Reasoning\n\n${mergedReasoningTxt}`;

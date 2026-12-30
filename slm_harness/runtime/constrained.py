@@ -189,10 +189,19 @@ _FENCE_RE = re.compile(r"```(?:json|javascript|python)?\s*(.*?)```", re.DOTALL |
 
 
 def strip_thinking_blocks(text: str) -> Tuple[str, str]:
-    """Separates `<think>...</think>` reasoning blocks from final user/tool content without dropping text on unmatched closing tags."""
+    """Separates `<think>...</think>` and plain-text `Thinking Process:` reasoning blocks from final user/tool content."""
     if not text:
         return "", ""
     thoughts: List[str] = []
+    # Handle pre-seeded `<think>\n` prompts where only closing `</think>` appears in generated text
+    if "</think>" in text.lower() and "<think>" not in text.lower():
+        parts_close = re.split(r"</think>", text, maxsplit=1, flags=re.IGNORECASE)
+        if len(parts_close) == 2:
+            pre_thought = parts_close[0].strip()
+            if pre_thought:
+                thoughts.append(pre_thought)
+            text = parts_close[1]
+
     for match in _THINK_TAG_RE.finditer(text):
         inner = match.group(0)
         inner = re.sub(r"^<think>|</think>$", "", inner, flags=re.IGNORECASE).strip()
@@ -207,8 +216,22 @@ def strip_thinking_blocks(text: str) -> Tuple[str, str]:
                 thoughts.append(partial)
             cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
     if "</think>" in cleaned.lower():
-        # Strip stray unmatched `</think>` without deleting preceding content
         cleaned = re.sub(r"</think>", "", cleaned, flags=re.IGNORECASE)
+
+    # Catch untagged Qwen3.5 `Thinking Process:\n...` preambles before a fenced code block or final heading
+    m_tp = re.match(
+        r"^\s*Thinking\s+Process\s*:\s*\n([\s\S]+?)(?=\n(?:```|#{1,3}\s+(?!Analyze|Step|Draft|Refine|Final\s+Plan)|Here(?:'s|\s+is)\s+))",
+        cleaned,
+    )
+    if m_tp:
+        tp_body = m_tp.group(1).strip()
+        if tp_body:
+            thoughts.append(tp_body)
+        cleaned = cleaned[m_tp.end() :].strip()
+    elif re.match(r"^\s*Thinking\s+Process\s*:\s*\n", cleaned):
+        thoughts.append(re.sub(r"^\s*Thinking\s+Process\s*:\s*\n", "", cleaned).strip())
+        cleaned = ""
+
     return "\n\n".join(thoughts), cleaned.strip()
 
 

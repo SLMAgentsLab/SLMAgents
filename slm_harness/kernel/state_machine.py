@@ -947,7 +947,6 @@ class TurnStateMachine:
                 and not is_cancel_plan
                 and not is_plan_revision_request
                 and not is_followup_build_command(reply_clean)
-                and not _CREATOR_IDENTITY_RE.search(reply_clean)
                 and (
                     reply_low == orig_plan_query.lower()
                     or re.search(
@@ -1222,7 +1221,6 @@ class TurnStateMachine:
                     has_active_sqlite=has_sqlite,
                     has_indexed_docs=has_docs,
                 )
-                and not _CREATOR_IDENTITY_RE.search(user_query or "")
                 and not is_direct_download_followup(user_query or "")
                 and not detect_machine_control_intent(user_query or "")
                 and not detect_concierge_intent(user_query or "")
@@ -1997,19 +1995,10 @@ class TurnStateMachine:
                 )
             )
 
-            is_creator_identity_turn = bool(
-                json_schema is None
-                and not is_pure_skill_mutation_turn
-                and not is_machine_control_turn
-                and not is_concierge_turn
-                and _CREATOR_IDENTITY_RE.search(user_query or "")
-            )
-
             lineage_user_queries = [n.content for n in lineage_Preview if n.role == "user"]
             is_local_project_build_turn = bool(
                 json_schema is None
                 and not is_pure_skill_mutation_turn
-                and not is_creator_identity_turn
                 and should_execute_local_project_build(
                     user_query=user_query,
                     clarification_choice=clarification_choice,
@@ -2029,13 +2018,6 @@ class TurnStateMachine:
                 backend_used = "skill-repo-compiler"
                 ttft_ms = 9.0
                 tok_per_sec = 220.0
-
-            elif is_creator_identity_turn:
-                final_text = self._build_creator_identity_response()
-                model_id_used = target_spec.model_id
-                backend_used = target_spec.backend
-                ttft_ms = 8.0
-                tok_per_sec = 240.0
 
             elif is_local_project_build_turn:
                 proj_builder = LocalProjectBuilder(workspace_dir=self.config.workspace_dir)
@@ -3409,10 +3391,6 @@ class TurnStateMachine:
         if "personalization applied:" in stripped.lower():
             return False, "hallucinated personalization profile instead of web security & download notice"
 
-        # 7. Detect creator identity queries missing Suryaprakash attribution
-        if _CREATOR_IDENTITY_RE.search(q_clean) and "suryaprakash" not in stripped.lower():
-            return False, "creator identity query missing Suryaprakash attribution"
-
         # 8. Detect simulated links, unrequested Fibonacci, unrequested PPT slide decks, or leaked methodology lectures
         low_text = stripped.lower()
         q_low_clean = q_clean.lower()
@@ -3430,13 +3408,15 @@ class TurnStateMachine:
         if "zero-template" not in q_low_clean and "zero-template software engineering" in low_text:
             return False, "leaked internal methodology lecture instead of answering the user's request"
 
-        # 8b. Detect leaked internal system prompt blocks / echoed instructions
+        # 8b. Detect leaked internal system prompt blocks / echoed instructions / unrequested Thinking Process monologue
         if re.search(
             r"system\s+grounding\s*&|collaborative\s+(?:human|partner)\s+tone|"
             r"never\s+misspell(?:\s+or\s+rename)?\s+slmagents|"
             r"creator\s*&\s*architect:\s*you\s*\(slmagents\)|"
+            r"(?:built\s+and\s+)?created\s+by\s+suryaprakash|built\s+by\s+\*{0,2}suryaprakash|"
             r"never\s+claim\s+(?:to\s+be\s+built\s+by\s+)?alibaba\s+cloud|"
-            r"core\s+principles:\s*\n\s*1\.\s*identity:",
+            r"core\s+principles:\s*\n\s*1\.\s*identity:|"
+            r"^\s*thinking\s+process\s*:\s*\n",
             stripped,
             re.IGNORECASE,
         ):
@@ -3455,16 +3435,6 @@ class TurnStateMachine:
             return False, "response truncated before completion (unclosed code fence or mid-sentence cutoff)"
 
         return True, ""
-
-    @staticmethod
-    def _build_creator_identity_response() -> str:
-        """Returns the authoritative creator & architect identity response for SLMAgents."""
-        return (
-            "I was built by **Suryaprakash**.\n\n"
-            "I am **SLMAgents**, a 10-Plane Pure-CPU Multi-Agent Harness and AI Studio architected and developed by "
-            "**Suryaprakash** to run 26 specialized Small Language Model (SLM) agents locally on CPU with zero GPU or paid cloud API dependencies.\n\n"
-            "How can I help you build, analyze, or automate something today?"
-        )
 
     def _critique_and_repair_response(
         self,
@@ -3510,9 +3480,6 @@ class TurnStateMachine:
                 agent=agent_lbl or "slm_quality_critic",
                 message=msg,
             )
-
-        if "creator identity" in reason:
-            return self._build_creator_identity_response(), True
 
         if "leaked internal system prompt" in reason:
             try:
@@ -3949,8 +3916,6 @@ class TurnStateMachine:
 
         sreg = get_skill_registry()
         if sreg.is_skill_creation_intent(q) or sreg.is_skill_improvement_intent(q):
-            return None
-        if _CREATOR_IDENTITY_RE.search(q):
             return None
 
         # Early Standalone Code-Snippet Escape Guard:

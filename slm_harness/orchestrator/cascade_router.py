@@ -278,8 +278,9 @@ _MULTI_STEP_CONJUNCTION_RE = re.compile(
 
 # High-precision Coding & Algorithm Intent Signature (catches misspellings like "fibinocci", "write a code", etc.)
 _CODING_INTENT_RE = re.compile(
-    r"(?:\b(?:write|create|build|implement|generate|develop|debug|refactor|optimize|give\s+me|show\s+me)\b.{0,40}\b(?:a\s+code|code|program|script|function|class|method|algorithm|api|endpoint|service|app|module|solution)\b)"
+    r"(?:\b(?:write|create|build|implement|generate|develop|debug|refactor|optimize|give\s+me|show\s+me|i\s+want|i\s+need)\b.{0,40}\b(?:a\s+code|code|program|script|function|class|method|algorithm|api|endpoint|service|app|module|solution|classifier|classification|model|pipeline)\b)"
     r"|(?:\b(?:code|program|script|function|algorithm|implementation)\s+(?:for|to|in|of|that)\b)"
+    r"|(?:\b(?:sentiment\s+(?:classification|analysis|classifier)|spam\s+(?:classifier|classification|detection)|text\s+classification|image\s+classification|fraud\s+detection|anomaly\s+detection|recommendation\s+(?:system|engine)|logistic\s+regression|linear\s+regression|random\s+forest|gradient\s+boosting|xgboost|scikit[\s\-]*learn|sklearn|pytorch|tensorflow)\b)"
     r"|(?:\b(?:fib[ioa]+n[oa]+c+i|factorial|palindrome|prime\s+numbers?|binary\s+search|merge\s+sort|quick\s*sort|bubble\s+sort|heap\s*sort|insertion\s+sort|linked\s+list|binary\s+tree|bst|avl\s+tree|trie|graph\s+traversal|bfs|dfs|dijkstra|bellman\s+ford|dynamic\s+programming|knapsack|two\s+sum|lru\s+cache|rate\s+limiter|anagram|reverse\s+a\s+string|matrix\s+multiplication|leetcode|recursion|backtracking|sliding\s+window|monotonic\s+stack)\b)"
     r"|(?:\b(?:in\s+python|in\s+javascript|in\s+typescript|in\s+java|in\s+c\+\+|in\s+rust|in\s+golang|in\s+go|python\s+code|python\s+program|python\s+script|js\s+code|fastapi|flask|django|react\s+component|node\.?js|pytest|unit\s+tests?)\b)"
     r"|(?:```(?:python|js|ts|java|cpp|rust|go|bash|sh)\b|\bdef\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\(|\bclass\s+[A-Z][a-zA-Z0-9_]*\s*[:(])",

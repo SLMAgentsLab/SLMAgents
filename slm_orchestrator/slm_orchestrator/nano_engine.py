@@ -262,7 +262,11 @@ class NanoOrchestratorEngine:
             return
 
         # 2. Check ONNX directory
-        onnx_files = [f for f in ("model_int8.onnx", "model_fp16.onnx", "model.onnx") if os.path.exists(os.path.join(path, f))]
+        onnx_files = [
+            f
+            for f in ("model_fp32.onnx", "model_int8.onnx", "model_fp16.onnx", "model.onnx")
+            if os.path.exists(os.path.join(path, f))
+        ]
         if onnx_files:
             try:
                 import onnxruntime as ort
@@ -297,14 +301,24 @@ class NanoOrchestratorEngine:
 
     def _try_load_pytorch_checkpoint(self, path: str) -> None:
         try:
+            import json as _json
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
+            from .nano_architecture import NanoOrchestratorEncoderDecoder
 
-            if os.path.exists(os.path.join(path, "config.json")):
+            cfg_p = os.path.join(path, "config.json")
+            if os.path.exists(cfg_p):
                 self.pt_tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
-                self.pt_model = AutoModelForCausalLM.from_pretrained(path, torch_dtype=torch.float32, local_files_only=True)
-                self.pt_model.eval()
-                self.backend_format = "safetensors_pytorch"
+                with open(cfg_p, "r", encoding="utf-8") as f:
+                    raw_cfg = _json.load(f)
+                if raw_cfg.get("is_encoder_decoder") or raw_cfg.get("architecture_type") == "encoder_decoder" or raw_cfg.get("model_type") == "slm_nano_orchestrator_enc_dec":
+                    self.pt_model = NanoOrchestratorEncoderDecoder.from_pretrained(path, torch_dtype=torch.float32)
+                    dt_lbl = "fp32" if raw_cfg.get("torch_dtype", "float32") == "float32" else "fp16"
+                    self.backend_format = f"safetensors_enc_dec_{dt_lbl}"
+                else:
+                    self.pt_model = AutoModelForCausalLM.from_pretrained(path, torch_dtype=torch.float32, local_files_only=True)
+                    self.pt_model.eval()
+                    self.backend_format = "safetensors_pytorch"
         except Exception:
             self.pt_model = None
             self.pt_tokenizer = None
@@ -323,16 +337,7 @@ class NanoOrchestratorEngine:
             self.pt_tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
             weights = mx.load(os.path.join(path, "model.safetensors"))
 
-            nano_cfg = NanoOrchestratorConfig(
-                preset=str(raw_cfg.get("preset", "micro_25m")),
-                vocab_size=int(raw_cfg["vocab_size"]),
-                hidden_size=int(raw_cfg["hidden_size"]),
-                intermediate_size=int(raw_cfg["intermediate_size"]),
-                num_hidden_layers=int(raw_cfg["num_hidden_layers"]),
-                num_attention_heads=int(raw_cfg["num_attention_heads"]),
-                num_key_value_heads=int(raw_cfg["num_key_value_heads"]),
-                max_position_embeddings=int(raw_cfg.get("max_position_embeddings", 4096)),
-            )
+            nano_cfg = NanoOrchestratorConfig.from_dict({**raw_cfg, "vocab_size": int(raw_cfg["vocab_size"])})
             model = build_scratch_nano_orchestrator(nano_cfg, tokenizer=self.pt_tokenizer, dtype=torch.float32)
             sd = model.state_dict()
             for k in list(sd.keys()):
@@ -349,10 +354,14 @@ class NanoOrchestratorEngine:
                         sd[k] = torch.from_numpy(np.array(deq, dtype=np.float32))
                     else:
                         sd[k] = torch.from_numpy(np.array(weights[k], dtype=np.float32))
+            if nano_cfg.tie_word_embeddings and "embed_tokens.weight" in sd:
+                sd["lm_head.weight"] = sd["embed_tokens.weight"]
             model.load_state_dict(sd, strict=False)
+            if nano_cfg.tie_word_embeddings:
+                model.lm_head.weight = model.embed_tokens.weight
             model.eval()
             self.pt_model = model
-            self.backend_format = f"mlx_{bits}bit"
+            self.backend_format = f"mlx_enc_dec_{bits}bit"
         except Exception:
             self.pt_model = None
 
@@ -400,16 +409,8 @@ class NanoOrchestratorEngine:
                 )
 
             cfg_dict = _json.loads(str(cfg_json)) if cfg_json else {}
-            nano_cfg = NanoOrchestratorConfig(
-                preset=str(cfg_dict.get("preset", "micro_25m")),
-                vocab_size=int(cfg_dict.get("vocab_size", len(self.pt_tokenizer))),
-                hidden_size=int(cfg_dict.get("hidden_size", 384)),
-                intermediate_size=int(cfg_dict.get("intermediate_size", 1024)),
-                num_hidden_layers=int(cfg_dict.get("num_hidden_layers", 6)),
-                num_attention_heads=int(cfg_dict.get("num_attention_heads", 6)),
-                num_key_value_heads=int(cfg_dict.get("num_key_value_heads", 2)),
-                max_position_embeddings=int(cfg_dict.get("max_position_embeddings", 4096)),
-            )
+            cfg_dict.setdefault("vocab_size", len(self.pt_tokenizer))
+            nano_cfg = NanoOrchestratorConfig.from_dict(cfg_dict)
             model = build_scratch_nano_orchestrator(nano_cfg, tokenizer=self.pt_tokenizer, dtype=torch.float32)
             sd = model.state_dict()
             for tensor in reader.tensors:
@@ -424,10 +425,14 @@ class NanoOrchestratorEngine:
                 else:
                     arr = gq.dequantize(np.array(tensor.data), tensor.tensor_type).astype(np.float32).reshape(target_shape)
                 sd[name] = torch.from_numpy(arr)
+            if nano_cfg.tie_word_embeddings and "embed_tokens.weight" in sd:
+                sd["lm_head.weight"] = sd["embed_tokens.weight"]
             model.load_state_dict(sd, strict=False)
+            if nano_cfg.tie_word_embeddings:
+                model.lm_head.weight = model.embed_tokens.weight
             model.eval()
             self.pt_model = model
-            self.backend_format = f"gguf ({variant})"
+            self.backend_format = f"gguf_enc_dec ({variant})"
         except Exception:
             self.pt_model = None
 
@@ -559,6 +564,15 @@ class NanoOrchestratorEngine:
         elif (
             is_code_deliverable_head
             or _SOURCE_CODE_FILE_RE.search(c_low)
+            or (
+                not _CONCEPT_EXPLAIN_RE.search(p_low)
+                and re.search(
+                    r"\b(?:sentiment\s+(?:classification|analysis|classifier)|spam\s+(?:classifier|classification|detection)|"
+                    r"text\s+classification|image\s+classification|fraud\s+detection|recommendation\s+(?:system|engine)|"
+                    r"scikit[\s\-]*learn|sklearn|pytorch|tensorflow)\b",
+                    c_low,
+                )
+            )
             or re.search(
                 r"\b(?:write\s+(?:a\s+)?(?:quick\s+)?python|python\s+script|python\s+code|unit\s+tests?|"
                 r"create\s+a?\s*new\s+folder|refactor|implement\s+(?:a\s+|the\s+)?(?:python|retry)|"
@@ -1093,7 +1107,8 @@ class NanoOrchestratorEngine:
                     pad_token_id=self.pt_tokenizer.pad_token_id,
                     eos_token_id=self.pt_tokenizer.eos_token_id,
                 )
-            gen_ids = out_ids[0][enc["input_ids"].shape[1] :]
+            is_enc_dec = getattr(getattr(self.pt_model, "config", None), "architecture_type", "") == "encoder_decoder"
+            gen_ids = out_ids[0] if is_enc_dec else out_ids[0][enc["input_ids"].shape[1] :]
             gen_txt = self.pt_tokenizer.decode(gen_ids, skip_special_tokens=False)
             plan, err = parse_orchestrator_generation(gen_txt, reasoning_effort=effort)
             if plan is not None and not err:

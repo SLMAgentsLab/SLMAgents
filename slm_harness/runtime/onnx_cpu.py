@@ -224,11 +224,11 @@ class IncrementalStreamSplitter:
     during token-by-token streaming so users never see raw ChatML or `<think>` tags.
     """
 
-    def __init__(self, stop_strings: Sequence[str]) -> None:
+    def __init__(self, stop_strings: Sequence[str], initial_in_think: bool = False) -> None:
         self.stop_strings = [s for s in stop_strings if s]
         self.max_stop_len = max((len(s) for s in self.stop_strings), default=0)
         self._buffer = ""
-        self._in_think = False
+        self._in_think = bool(initial_in_think)
         self.stopped = False
         self.full_reasoning: List[str] = []
         self.full_content: List[str] = []
@@ -563,13 +563,16 @@ class ONNXCPUBackend:
         if req.cancel_token:
             req.cancel_token.check()
 
-        is_qwen35 = "qwen3" in self.spec.model_id.lower()
+        mid_low = self.spec.model_id.lower()
+        is_qwen35 = "qwen3" in mid_low
+        # Sub-1.5B models (`0.8B`) loop inside open-ended `<think>` chains; seed empty `<think></think>` for clean direct synthesis
+        eff_thinking = bool(req.enable_thinking and "0.8b" not in mid_low)
         prompt_str = (
             req.prompt
             if req.prompt is not None
             else format_chatml_prompt(
                 req.messages or [],
-                enable_thinking=req.enable_thinking,
+                enable_thinking=eff_thinking,
                 is_qwen3_hybrid=is_qwen35,
                 grammar=req.grammar,
             )
@@ -604,7 +607,10 @@ class ONNXCPUBackend:
             )
 
         stop_list = list(DEFAULT_STOP_STRINGS) + list(req.stop or [])
-        splitter = IncrementalStreamSplitter(stop_list)
+        splitter = IncrementalStreamSplitter(
+            stop_list,
+            initial_in_think=prompt_str.rstrip().endswith("<think>"),
+        )
         rng = np.random.default_rng()
 
         t_start = time.perf_counter()

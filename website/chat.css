@@ -1376,6 +1376,13 @@ html.desktop-app-mode .chat-app-container {
 }
 
 .live-engine-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.live-engine-title {
   color: #0f172a;
   font-weight: 600;
   white-space: nowrap;
