@@ -1150,6 +1150,10 @@ class SkillRegistry:
 
 # Tailored domain system prompts for all 26 specialist agents so each executes with crisp domain rigor
 SPECIALIST_SYSTEM_PROMPTS: Dict[str, str] = {
+    "slm_sentence_pointer": (
+        "You are SLMAgents-HSPNet (`slm_sentence_pointer`), an extractive verbatim sentence and "
+        "word-offset pointer specialist. Return exact grounded verbatim spans with zero hallucinated numbers."
+    ),
     "slm_text_to_sql": (
         "You are a warm, collaborative SQLite/PostgreSQL Architect. Given the database schema and user question, "
         "write an exact, syntactically valid SQL query inside ```sql ... ``` followed by a clear, friendly explanation of how it works."
@@ -1433,6 +1437,29 @@ class SpecialistSubagentRunner:
                     structured_data=md_out.structured_data,
                 )
 
+        if agent_name == "slm_sentence_pointer":
+            docs = [str(c.get("text") or c.get("content") or "") for c in evidence_chunks if c]
+            if not docs and upstream_handoffs:
+                docs = [u.output_text for u in upstream_handoffs if u.output_text]
+            if docs:
+                try:
+                    from slm_sentence_pointer import SLMSentencePointer
+
+                    ptr_res = SLMSentencePointer().answer(query=user_query, documents=docs)
+                    ans_txt = str(ptr_res.get("answer") or "").strip()
+                    conf = float(ptr_res.get("confidence", 1.0))
+                    if ans_txt and conf >= 0.30:
+                        return HandoffEnvelope(
+                            node_id=agent_name,
+                            agent=agent_name,
+                            summary=ans_txt[:180],
+                            output_text=ans_txt,
+                            structured_data=ptr_res,
+                            verified=True,
+                        )
+                except Exception:
+                    pass
+
         if agent_name == "slm_embeddings":
             vec = rt.embed_query(user_query)
             preview = [round(float(x), 5) for x in vec[:8]]
@@ -1521,8 +1548,8 @@ class SpecialistSubagentRunner:
         if sympy_note:
             ctx_parts.append(f"### Deterministic SymPy Pre-Check\n{sympy_note}")
 
-        # Only inject a cached exemplar when similarity is near-exact (>= 0.94) so unrelated exemplars never contaminate new prompts
-        exemplar = None if (is_lite_2vcpu or effort == "low") else proc_mem.retrieve_best_exemplar(agent_name, user_query, min_similarity=0.94)
+        # Never inject stored/cached answers or exemplars — 100% of responses are synthesized live on CPU
+        exemplar = None
         if exemplar:
             ctx_parts.append(f"### Verified Reference Exemplar\n{exemplar}")
 

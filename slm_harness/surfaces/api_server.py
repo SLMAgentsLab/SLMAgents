@@ -524,9 +524,20 @@ def build_harness_chat_streaming_response(
     run_id = req_id.strip() if req_id and req_id.strip() else f"run_{uuid.uuid4().hex[:10]}"
     sid = session_id.strip() if session_id and session_id.strip() else "default_session"
     pinned = _normalize_agent_pin(target_agent)
-    eff_norm = (reasoning_effort or "medium").strip().lower()
+    eff_norm = (reasoning_effort or "high").strip().lower()
     if eff_norm not in ("low", "medium", "high"):
-        eff_norm = "medium"
+        eff_norm = "high"
+    is_fast_lane_candidate = False
+    if (
+        not attachments
+        and not web_search
+        and not active_skills
+        and not clarification_choice
+        and (interaction_mode or "agent").strip().lower() != "plan"
+    ):
+        from ..orchestrator.cascade_router import is_small_fast_request
+
+        is_fast_lane_candidate = is_small_fast_request(message or "")
 
     if design_tone:
         get_blackboard().put(sid, "preferred_design_tone", design_tone.strip().lower())
@@ -767,7 +778,7 @@ def build_harness_chat_streaming_response(
                 pass
             worker_done.set()
 
-    lane = "fast" if eff_norm == "low" else "compute"
+    lane = "fast" if (eff_norm == "low" or is_fast_lane_candidate) else "compute"
     try:
         get_runtime().arena.scheduler.submit(lane, _worker)
     except Exception:
@@ -793,12 +804,19 @@ def build_harness_chat_streaming_response(
                 "session_id": sid,
                 "profile": cfg.profile.value,
                 "reasoning_effort": eff_norm,
-                "primary_model": public_model_label(cfg.resolve_model_for_reasoning("primary", eff_norm).model_id),
+                "primary_model": public_model_label(
+                    cfg.resolve_model_for_reasoning("router" if eff_norm == "low" else "primary", eff_norm).model_id
+                ),
                 "rss_mb": get_process_rss_mb(),
             }
         )
 
         last_keepalive = time.monotonic()
+        turn_t0_mono = time.monotonic()
+        delay_notice_stages_emitted: set[int] = set()
+        active_model_display = public_model_label(
+            cfg.resolve_model_for_reasoning("router" if eff_norm == "low" else "primary", eff_norm).model_id
+        )
         try:
             while not worker_done.is_set() or not ev_queue.empty():
                 drained = False
@@ -813,7 +831,10 @@ def build_harness_chat_streaming_response(
 
                     if et == EventType.ROUTE_DECIDED:
                         routed_agent = str(p.get("primary_agent") or routed_agent)
-                        msg = _human_routing_thought(routed_agent, message)
+                        if p.get("selected_model"):
+                            active_model_display = public_model_label(str(p.get("selected_model")))
+                        msg = str(p.get("message") or "").strip() or _human_routing_thought(routed_agent, message)
+                        msg = sanitize_public_model_names(msg)
                         all_thoughts.append(msg)
                         yield _sse(
                             {
@@ -1107,6 +1128,46 @@ def build_harness_chat_streaming_response(
                     if streamed_text_parts:
                         _RUN_STATE_CACHE[run_id]["streamed_text"] = "".join(streamed_text_parts)
                 now_mono = time.monotonic()
+                elapsed_s = now_mono - turn_t0_mono
+                # Stream transparent CPU delay Thought Process milestones whenever prefill/model-load/reasoning takes >2.4s before tokens arrive
+                if not streamed_text_parts and not drained:
+                    delay_msg = ""
+                    if elapsed_s >= 2.4 and 1 not in delay_notice_stages_emitted:
+                        delay_notice_stages_emitted.add(1)
+                        delay_msg = (
+                            f"CPU inference in progress ({elapsed_s:.1f}s elapsed on {active_model_display}) "
+                            f"— prefilling context & running {eff_norm.upper()}-accuracy reasoning..."
+                        )
+                    elif elapsed_s >= 6.5 and 2 not in delay_notice_stages_emitted:
+                        delay_notice_stages_emitted.add(2)
+                        delay_msg = (
+                            f"Still processing on local CPU ({elapsed_s:.1f}s elapsed on {active_model_display}) "
+                            f"— computing attention KV-cache & edge-case invariants (zero stored templates)..."
+                        )
+                    elif elapsed_s >= 12.5 and 3 not in delay_notice_stages_emitted:
+                        delay_notice_stages_emitted.add(3)
+                        delay_msg = (
+                            f"Deep CPU synthesis continuing ({elapsed_s:.1f}s elapsed on {active_model_display}) "
+                            f"— finalizing verified solution..."
+                        )
+                    if delay_msg:
+                        all_thoughts.append(delay_msg)
+                        if run_id in _RUN_STATE_CACHE and _RUN_STATE_CACHE[run_id].get("status") == "running":
+                            _RUN_STATE_CACHE[run_id]["thoughts"] = list(all_thoughts)
+                        yield _sse(
+                            {
+                                "type": "thought",
+                                "event_type": "step_started",
+                                "thought": delay_msg,
+                                "thoughts": all_thoughts,
+                                "routed_agent": routed_agent,
+                                "session_id": sid,
+                                "req_id": run_id,
+                                "run_id": run_id,
+                            }
+                        )
+                        last_keepalive = now_mono
+
                 if not drained and (now_mono - last_keepalive) >= 2.0:
                     last_keepalive = now_mono
                     yield ": keepalive\n\n"

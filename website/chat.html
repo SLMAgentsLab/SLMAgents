@@ -1530,6 +1530,12 @@
         });
       } catch (e) {}
       _updateSimpleWorkspaceBar('');
+      var canvasEl = document.getElementById('agentic-code-canvas');
+      if (window._canvasState && (!canvasEl || canvasEl.style.display !== 'flex')) {
+        window._canvasState.projectDir = '';
+        window._canvasState.projectSlug = '';
+        window._canvasState.liveUrl = '';
+      }
     }
 
     // --- Claude Artifacts / Copilot Workspace / Codex Split-Screen Code & Preview Canvas ---
@@ -2406,29 +2412,38 @@
       }
     });
 
-    // Load active workspace on page load if user previously set an explicit persistent folder or active session workspace
+    // Load active workspace on page load ONLY when resuming a non-empty conversation that owns a project/canvas
     var _initSidParam = '';
+    var _hasExistingProjectSession = false;
     try {
       var _savedSessions = JSON.parse(localStorage.getItem('slm_chat_sessions') || '[]');
       var _activeSid = window.currentSessionId || (_savedSessions[0] && _savedSessions[0].id) || '';
+      var _activeSessObj = _savedSessions.find(function(s) { return s && s.id === _activeSid; }) || _savedSessions[0] || null;
       if (_activeSid) _initSidParam = '?session_id=' + encodeURIComponent(_activeSid);
+      _hasExistingProjectSession = Boolean(
+        _activeSessObj &&
+        Array.isArray(_activeSessObj.messages) &&
+        _activeSessObj.messages.length > 0 &&
+        _activeSessObj.canvasState &&
+        _activeSessObj.canvasState.projectDir
+      );
     } catch (e) {}
-    fetch('/api/projects/builder/state' + _initSidParam).then(function(r) { return r.json(); }).then(function(d) {
-      if (d && d.active_folder && d.active_permission && d.active_permission.permitted) {
-        _updateSimpleWorkspaceBar(d.active_folder);
-      }
-      if (d && d.latest_project && d.latest_project.project_dir) {
-        window._canvasState.projectName = d.latest_project.project_name || 'Workspace Project';
-        window._canvasState.projectSlug = d.latest_project.project_slug || '';
-        window._canvasState.projectDir = d.latest_project.project_dir || '';
-        window._canvasState.liveUrl = d.latest_project.live_url || d.active_live_url || ('/api/projects/builder/live-preview?folder_path=' + encodeURIComponent(d.latest_project.project_dir));
-        renderCanvasChangeStatusBar(d.latest_project);
-      } else if (d && d.active_folder) {
-        window._canvasState.projectDir = d.active_folder;
-        window._canvasState.liveUrl = d.active_live_url || ('/api/projects/builder/live-preview?folder_path=' + encodeURIComponent(d.active_folder));
-        if (d.runtime_status) renderCanvasChangeStatusBar({ runtime_status: d.runtime_status });
-      }
-    }).catch(function() {});
+    if (_hasExistingProjectSession) {
+      fetch('/api/projects/builder/state' + _initSidParam).then(function(r) { return r.json(); }).then(function(d) {
+        if (d && d.active_folder && d.active_permission && d.active_permission.permitted) {
+          _updateSimpleWorkspaceBar(d.active_folder);
+        }
+        if (d && d.latest_project && d.latest_project.project_dir) {
+          window._canvasState.projectName = d.latest_project.project_name || 'Workspace Project';
+          window._canvasState.projectSlug = d.latest_project.project_slug || '';
+          window._canvasState.projectDir = d.latest_project.project_dir || '';
+          window._canvasState.liveUrl = d.latest_project.live_url || d.active_live_url || ('/api/projects/builder/live-preview?folder_path=' + encodeURIComponent(d.latest_project.project_dir));
+          renderCanvasChangeStatusBar(d.latest_project);
+        }
+      }).catch(function() {});
+    } else {
+      _updateSimpleWorkspaceBar('');
+    }
   </script>
 
   <script>

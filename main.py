@@ -113,7 +113,13 @@ def prewarm_all_models():
             f"(CPU={rt.topology.brand}, threads={rt.topology.recommended_inference_threads}, "
             f"profile={cfg.profile.value}, RAM cap={cfg.ram_hard_limit_mb} MB)."
         )
-        if os.environ.get("SLM_EAGER_PREWARM", "0") == "1":
+        eager_prewarm = os.environ.get("SLM_EAGER_PREWARM")
+        if eager_prewarm == "1" or (
+            eager_prewarm is None
+            and not is_hosted_space
+            and os.environ.get("SLM_OFFLINE") != "1"
+            and rt.topology.total_ram_mb >= 8192
+        ):
             threading.Thread(target=lambda: rt.get_llm("primary"), daemon=True, name="slm-prewarm-llm").start()
         try:
             from slm_harness.telemetry.downloads_db import (

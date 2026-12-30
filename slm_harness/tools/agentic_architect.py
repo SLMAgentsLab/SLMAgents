@@ -1012,6 +1012,14 @@ def classify_lifecycle_reply(
     if not clarification_choice and _UNRELATED_TOPIC_SWITCH_RE.match(raw_q):
         return "unrelated"
 
+    if (
+        not clarification_choice
+        and _SINGLE_SNIPPET_QUESTION_RE.match(raw_q)
+        and not _EXPLICIT_ACTIVE_APP_TARGET_IN_SNIPPET_RE.search(raw_q)
+        and not _FULL_MULTI_FILE_APP_CUE_RE.search(raw_q)
+    ):
+        return "unrelated"
+
     if _CANCEL_REPLY_RE.search(combined):
         return "cancel"
 

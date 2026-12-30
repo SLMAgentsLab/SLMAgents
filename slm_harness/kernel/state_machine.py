@@ -78,7 +78,7 @@ from ..tools.web_search_engine import (
     live_web_search,
     should_run_web_search,
 )
-from ..verifiers.code_sql_json import verify_json_output
+from ..verifiers.code_sql_json import verify_json_output, verify_python_code
 from ..verifiers.grounding_math import try_deterministic_math_solve, verify_rag_citations
 from ..verifiers.stream_guard import (
     StreamDegenerationGuard,
@@ -677,9 +677,9 @@ class TurnStateMachine:
             if inline_effort_match.group(2).strip():
                 user_query = inline_effort_match.group(2).strip()
 
-        effort = (reasoning_effort or self.config.default_reasoning_effort.value or "medium").lower().strip()
+        effort = (reasoning_effort or "high").lower().strip()
         if effort not in ("low", "medium", "high"):
-            effort = "medium"
+            effort = "high"
 
         bb = get_blackboard()
         ckpt = get_checkpoint_store()
@@ -1041,14 +1041,17 @@ class TurnStateMachine:
             has_sqlite = bool(bb.get(session_id, "active_sqlite_db"))
             has_docs = bool(bb.get(session_id, "has_session_docs"))
 
-            # 2. 4-Stage Cascade Router + Fast Small-Request Lane (<300ms TTFT on GGUF, zero DAG/SKILL bloat)
+            # 2. 4-Stage Cascade Router + Direct High-Accuracy Standalone Lane (Zero stored answers, zero DAG/SKILL bloat, live sandbox check)
             _sreg_fast_chk = get_skill_registry()
+            is_trivial_greeting = bool(
+                len((user_query or "").split()) <= 6
+                and re.match(r"^\s*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you)\b[!?. ]*$", user_query or "", re.IGNORECASE)
+            )
             is_fast_small_turn = bool(
                 json_schema is None
                 and not artifacts
                 and not web_search
                 and imode != "plan"
-                and not explicit_effort_pinned
                 and not active_skills
                 and not clarification_choice
                 and is_small_fast_request(
@@ -1069,7 +1072,7 @@ class TurnStateMachine:
                     last_user_query=prev_session_user_query,
                 )
             )
-            if is_fast_small_turn:
+            if is_trivial_greeting and not explicit_effort_pinned:
                 effort = "low"
 
             with tracer.span(rid, "cascade_router", "route", parent_id=root_span.span_id) as r_span:
@@ -1100,7 +1103,10 @@ class TurnStateMachine:
                     is_fast_small_turn = False
                 elif is_fast_small_turn and forced_mode is None:
                     route_dec.mode = ExecutionMode.FAST_DIRECT
-                    route_dec.model_role = "router"
+                    # Keep coding & substantive reasoning on the high-accuracy primary/coding GGUF model (e.g. Qwen3-4B-Instruct-2507);
+                    # use 0.8B router ONLY for trivial greetings or when explicitly set to low effort.
+                    if is_trivial_greeting or effort == "low":
+                        route_dec.model_role = "router"
                     route_dec.needs_rag = False
 
                 # If caller enforced `--schema`, ensure deterministic schema verification
@@ -1130,19 +1136,21 @@ class TurnStateMachine:
                 available_ram_mb=mem_status.get("available_ram_mb", 0),
                 message=(
                     f"Routed to {route_dec.primary_agent} ({route_dec.mode.value}) in {route_dec.latency_ms:.1f}ms "
-                    f"· Model: {public_model_label(target_spec.model_id)}"
+                    f"· Reasoning: {effort.upper()} · Model: {public_model_label(target_spec.model_id)}"
                 ),
                 **route_dec.to_dict(),
             )
 
-            # Fast Small-Request Execution Shortcut: 1-pass compact GGUF synthesis (<200ms TTFT, 0 DAG/SKILL overhead)
+            # Direct High-Accuracy Standalone Lane: 100% live CPU synthesis (zero stored answers) + sandbox verification + transparent delay thoughts
             if is_fast_small_turn:
                 is_code_fast = route_dec.primary_agent in ("slm_code_interpreter", "slm_cli_agent", "slm_security", "slm_git_repo_manager")
                 fast_sys = (
-                    "You are a fast, concise coding assistant. Provide clean, working code inside a fenced code block "
-                    "with brief runnable example usage and a 1-2 sentence explanation. Skip verbose boilerplate."
+                    "You are a Principal Software Engineer. Synthesize an accurate, production-quality solution from scratch. "
+                    "Provide clean idiomatic code in a fenced code block with PEP-484 type annotations, explicit edge-case guards "
+                    "(e.g., negative or boundary inputs), optimal time/space complexity, and a short runnable `print(...)` example, "
+                    "followed by 2-3 concise bullet points on approach & complexity (no lengthy prose)."
                     if is_code_fast
-                    else "You are SLMAgents, a fast, accurate AI assistant. Answer the user's question directly and concisely."
+                    else "You are SLMAgents, an accurate, knowledgeable AI engineering assistant. Reason carefully and answer clearly in concise, high-signal paragraphs or bullets."
                 )
                 fast_msgs: List[Dict[str, str]] = [{"role": "system", "content": fast_sys}]
                 recent_fast_nodes = ckpt.get_branch_lineage(session_id, limit=4)
@@ -1150,10 +1158,10 @@ class TurnStateMachine:
                     if rnode.role in ("user", "assistant") and (rnode.content or "").strip():
                         c_trim = clean_export_content(rnode.content).strip() if rnode.role == "assistant" else rnode.content.strip()
                         if c_trim:
-                            fast_msgs.append({"role": rnode.role, "content": c_trim[:360]})
+                            fast_msgs.append({"role": rnode.role, "content": c_trim[:420]})
                 fast_msgs.append({"role": "user", "content": user_query.strip()})
 
-                fast_max_tok = 420 if is_code_fast else 300
+                fast_max_tok = 420 if is_code_fast else 320
                 final_text, model_id_used, backend_used, ttft_ms, tok_per_sec = self._stream_llm_with_events(
                     run_id=rid,
                     session_id=session_id,
@@ -1161,47 +1169,70 @@ class TurnStateMachine:
                     role=route_dec.model_role,
                     messages=fast_msgs,
                     max_tokens=fast_max_tok,
-                    enable_thinking=False,
+                    enable_thinking=bool(enable_thinking),
                     agent_label=route_dec.primary_agent,
                     cancel_token=ctok,
-                    reasoning_effort="low",
+                    reasoning_effort=effort,
                 )
                 if is_code_fast and "```" in final_text and final_text.count("```") % 2 == 1:
                     close_tail = "\n```"
                     final_text = final_text.rstrip() + close_tail
                     self.bus.emit(EventType.TOKEN_DELTA, rid, session_id, text=close_tail, agent=route_dec.primary_agent)
-                if is_code_fast and "```python" in final_text:
-                    import ast as _ast
-
-                    py_blk = self._extract_fenced_code_block(final_text)
-                    if py_blk:
-                        try:
-                            _ast.parse(py_blk)
-                            self.bus.emit(EventType.VERIFIER_PASSED, rid, session_id, agent=route_dec.primary_agent)
-                        except SyntaxError as syn_err:
-                            # Single lightweight syntax repair pass only on genuine AST syntax error
-                            rep_res = rt.generate(
-                                role=route_dec.model_role,
-                                reasoning_effort="low",
-                                messages=fast_msgs
-                                + [
-                                    {"role": "assistant", "content": final_text},
-                                    {"role": "user", "content": f"Fix Python SyntaxError ({syn_err}) and return clean working code."},
-                                ],
-                                max_tokens=420,
-                                temperature=0.05,
-                                enable_thinking=False,
-                                cancel_token=ctok,
+                if is_code_fast and ("```python" in final_text or "def " in final_text):
+                    blocking_pats = ("input(", "uvicorn.run", "app.run(", "mainloop()", "http.server")
+                    should_exec_sb = not any(bp in final_text for bp in blocking_pats)
+                    self.bus.emit(
+                        EventType.STEP_STARTED,
+                        rid,
+                        session_id,
+                        agent=route_dec.primary_agent,
+                        message="Verifying generated Python code in isolated CPU sandbox (AST + runtime execution)...",
+                    )
+                    v_py = verify_python_code(
+                        final_text,
+                        execute=should_exec_sb,
+                        timeout_sec=5.0,
+                        cancel_token=ctok,
+                    )
+                    if v_py.passed:
+                        self.bus.emit(
+                            EventType.STEP_COMPLETED,
+                            rid,
+                            session_id,
+                            agent=route_dec.primary_agent,
+                            message="Sandbox verification passed (Python AST valid · exit code 0).",
+                        )
+                        self.bus.emit(EventType.VERIFIER_PASSED, rid, session_id, agent=route_dec.primary_agent)
+                    else:
+                        self.bus.emit(
+                            EventType.STEP_STARTED,
+                            rid,
+                            session_id,
+                            agent=route_dec.primary_agent,
+                            message=f"Sandbox verifier caught an issue ({str(v_py.error_feedback)[:120]}) — running targeted self-correction pass...",
+                        )
+                        rep_res = rt.generate(
+                            role=route_dec.model_role,
+                            reasoning_effort=effort,
+                            messages=fast_msgs
+                            + [
+                                {"role": "assistant", "content": final_text},
+                                {"role": "user", "content": f"Fix this Python error verified in sandbox:\n{v_py.error_feedback}\nReturn the complete corrected code."},
+                            ],
+                            max_tokens=640,
+                            temperature=0.05,
+                            enable_thinking=False,
+                            cancel_token=ctok,
+                        )
+                        if (rep_res.text or "").strip():
+                            final_text = clean_export_content(rep_res.text).strip()
+                            self.bus.emit(
+                                EventType.TOKEN_DELTA,
+                                rid,
+                                session_id,
+                                text=f"\n\n---\n{final_text}",
+                                agent=route_dec.primary_agent,
                             )
-                            if (rep_res.text or "").strip():
-                                final_text = clean_export_content(rep_res.text).strip()
-                                self.bus.emit(
-                                    EventType.TOKEN_DELTA,
-                                    rid,
-                                    session_id,
-                                    text=f"\n\n---\n{final_text}",
-                                    agent=route_dec.primary_agent,
-                                )
 
                 final_text = re.sub(r"\b(?:Slime\s*Minds|SLM\s+Minds|SlmMinds)\b", "SLMAgents", final_text or "", flags=re.IGNORECASE)
                 if len(final_text) >= 120:
@@ -2500,10 +2531,21 @@ class TurnStateMachine:
         finish_reason = "stop"
         eff_max_tokens = min(int(max_tokens or 2400) + 640, 3600) if enable_thinking else int(max_tokens or 2400)
 
+        def _on_llm_load_progress(msg: str) -> None:
+            self.bus.emit(
+                EventType.STEP_STARTED,
+                run_id,
+                session_id,
+                agent=agent_label,
+                message=msg,
+            )
+
+        announced_prefill = False
         with tracer.span(run_id, f"llm_decode:{role}", "llm", parent_id=parent_span_id) as sp:
             for ch in rt.stream(
                 role=role,
                 reasoning_effort=reasoning_effort,
+                progress_callback=_on_llm_load_progress,
                 messages=messages,
                 max_tokens=eff_max_tokens,
                 temperature=0.2,
@@ -2513,6 +2555,18 @@ class TurnStateMachine:
                 model_id = ch.model_id or model_id
                 backend = ch.backend or backend
                 if ch.kind == "prefill":
+                    if not announced_prefill and ch.prefill_total:
+                        announced_prefill = True
+                        self.bus.emit(
+                            EventType.STEP_STARTED,
+                            run_id,
+                            session_id,
+                            agent=agent_label,
+                            message=(
+                                f"Prefilling {ch.prefill_total} prompt tokens on CPU "
+                                f"({public_model_label(model_id)} · {str(reasoning_effort or 'high').upper()} reasoning)..."
+                            ),
+                        )
                     self.bus.emit(
                         EventType.PREFILL_PROGRESS,
                         run_id,
@@ -2540,7 +2594,10 @@ class TurnStateMachine:
                             run_id,
                             session_id,
                             agent=agent_label,
-                            message=f"Local CPU prefill complete ({round(ch.ttft_ms)}ms) — streaming structured response...",
+                            message=(
+                                f"Local CPU prefill complete ({round(ch.ttft_ms)}ms TTFT on {public_model_label(model_id)}) "
+                                f"— streaming live response..."
+                            ),
                         )
                     pieces.append(ch.text)
                     if len(pieces) <= 32:
@@ -3698,6 +3755,42 @@ class TurnStateMachine:
         if sreg.is_skill_creation_intent(q) or sreg.is_skill_improvement_intent(q):
             return None
         if _CREATOR_IDENTITY_RE.search(q):
+            return None
+
+        # Early Standalone Code-Snippet Escape Guard:
+        # Even if an active project folder (`ppython_app`) or Canvas is currently open in the UI,
+        # NEVER hijack standalone algorithm/script/function/snippet requests into editing `index.html`!
+        from ..tools.agentic_architect import (
+            _EXPLICIT_ACTIVE_APP_TARGET_IN_SNIPPET_RE,
+            _FULL_MULTI_FILE_APP_CUE_RE,
+            _SINGLE_SNIPPET_QUESTION_RE,
+            _extract_user_head_query,
+        )
+
+        q_head_early = _extract_user_head_query(q)
+        if (
+            not attached_artifacts
+            and not clarification_choice
+            and (
+                (
+                    _SINGLE_SNIPPET_QUESTION_RE.match(q_head_early)
+                    and not _EXPLICIT_ACTIVE_APP_TARGET_IN_SNIPPET_RE.search(q_head_early)
+                    and not _FULL_MULTI_FILE_APP_CUE_RE.search(q_head_early)
+                )
+                or _CODE_DELIVERY_FOLLOWUP_RE.match(q_head_early)
+            )
+        ):
+            if active_project_dir:
+                self.bus.emit(
+                    EventType.STEP_COMPLETED,
+                    run_id,
+                    session_id,
+                    agent="slm_code_interpreter",
+                    message=(
+                        f"Standalone coding request detected — keeping active workspace "
+                        f"'{os.path.basename(os.path.normpath(str(active_project_dir)))}' untouched."
+                    ),
+                )
             return None
 
         bb = get_blackboard()

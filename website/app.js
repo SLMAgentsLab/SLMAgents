@@ -2342,9 +2342,15 @@ function createNewChatSession(render = true) {
   _syncCanvasToSession(newSession);
   saveChatSessionsToStorage();
   
-  // Clear any uploaded attachments from active tray
+  // Clear any uploaded attachments & detach stale project folder so a New Chat starts completely clean
   chatAttachments = [];
   renderAttachmentsTray();
+  if (typeof clearSimpleWorkspacePath === "function") {
+    clearSimpleWorkspacePath();
+  } else if (typeof _updateSimpleWorkspaceBar === "function") {
+    _updateSimpleWorkspaceBar("");
+  }
+  window._activeWorkspaceFolder = "";
   
   // Notify backend to reset working context for the new session
   fetch("/api/session/clear", {
@@ -4494,7 +4500,7 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
     try {
       let cleanMsg = message;
       let forcedMode = "";
-      let selectedEffort = window.currentReasoningEffort || localStorage.getItem("slm_reasoning_effort") || "medium";
+      let selectedEffort = window.currentReasoningEffort || localStorage.getItem("slm_reasoning_effort") || "high";
       let selectedHarnessMode = window.currentHarnessInteractionMode || localStorage.getItem("slm_harness_interaction_mode") || "agent";
       let webSearchFlag = window.isWebSearchEnabled !== false;
       if (cleanMsg.toLowerCase().startsWith("/ask ")) {
@@ -4532,6 +4538,10 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
         document.documentElement.classList.contains("desktop-app-mode") ||
         window.location.search.indexOf("desktop=1") !== -1 ||
         !!window.pywebview;
+      const canvasOpenForSession = Boolean(
+        (session && session.canvasState && session.canvasState.projectDir) ||
+        (document.getElementById("agentic-code-canvas") && document.getElementById("agentic-code-canvas").style.display === "flex")
+      );
       const payload = {
         session_id: targetSessionId,
         req_id: reqId,
@@ -4548,10 +4558,9 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
         client_surface: isDesktopSurface ? "desktop" : "web",
         auto_build: (selectedHarnessMode === "agent"),
         active_project_dir: (
-          (window._canvasState && window._canvasState.projectDir) ||
+          (canvasOpenForSession && window._canvasState && window._canvasState.projectDir) ||
           window._activeWorkspaceFolder ||
           (((document.getElementById("simple-active-workspace-label") || {}).dataset || {}).fullPath || "").trim() ||
-          ((document.getElementById("simple-active-workspace-label") || {}).textContent || "").trim() ||
           ""
         ),
         use_harness: true,
@@ -5607,7 +5616,8 @@ function setHarnessInteractionMode(mode) {
 window.setHarnessInteractionMode = setHarnessInteractionMode;
 
 document.addEventListener("DOMContentLoaded", () => {
-  const savedEffort = localStorage.getItem("slm_reasoning_effort") || "medium";
+  const savedEffort = localStorage.getItem("slm_reasoning_effort") || "high";
+  window.currentReasoningEffort = savedEffort;
   document.querySelectorAll(".btn-reasoning-pill").forEach(btn => {
     btn.classList.toggle("active", btn.getAttribute("data-effort") === savedEffort);
   });

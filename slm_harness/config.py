@@ -404,34 +404,48 @@ class HarnessConfig:
         reasoning_effort: str = "medium",
         available_ram_mb: int = 4000,
     ) -> ModelSpec:
+        from dataclasses import replace as _dc_replace
+
+        roots = []
+        for r in (self.models_dir, REPO_MODELS_DIR, USER_MODELS_DIR):
+            if r and os.path.abspath(r) not in [os.path.abspath(x) for x in roots]:
+                roots.append(r)
+
         candidates = self.preferred_candidates_for_reasoning(role, reasoning_effort, available_ram_mb)
         for cand_id in candidates:
             spec = MODEL_CATALOG.get(cand_id)
             if not spec:
                 continue
             if spec.est_ram_mb <= max(1200, available_ram_mb + 600):
-                if self._has_weights_at(spec, self.models_dir):
-                    return spec
-                if self._has_weights_at(spec, USER_MODELS_DIR):
-                    self.models_dir = USER_MODELS_DIR
-                    return spec
+                for r in roots:
+                    if self._has_weights_at(spec, r):
+                        if os.path.abspath(r) == os.path.abspath(self.models_dir) or os.path.isabs(spec.rel_path):
+                            return spec
+                        return _dc_replace(spec, rel_path=spec.abs_path(r))
         return self.resolve_model_spec(role)
 
     def resolve_model_spec(self, role: str) -> ModelSpec:
+        from dataclasses import replace as _dc_replace
+
+        roots = []
+        for r in (self.models_dir, REPO_MODELS_DIR, USER_MODELS_DIR):
+            if r and os.path.abspath(r) not in [os.path.abspath(x) for x in roots]:
+                roots.append(r)
+
         model_id = self.role_bindings.get(role) or self.role_bindings.get("primary", "qwen2.5-coder-1.5b-onnx")
         spec = MODEL_CATALOG.get(model_id)
         if spec is None:
             spec = MODEL_CATALOG["qwen2.5-coder-1.5b-onnx"]
 
-        # Walk fallback chain automatically if model weight file isn't present on disk
+        # Walk fallback chain automatically if model weight file isn't present on disk (without mutating self.models_dir!)
         visited = set()
         while spec and spec.model_id not in visited:
             visited.add(spec.model_id)
-            if self._has_weights_at(spec, self.models_dir):
-                return spec
-            if self._has_weights_at(spec, USER_MODELS_DIR):
-                self.models_dir = USER_MODELS_DIR
-                return spec
+            for r in roots:
+                if self._has_weights_at(spec, r):
+                    if os.path.abspath(r) == os.path.abspath(self.models_dir) or os.path.isabs(spec.rel_path):
+                        return spec
+                    return _dc_replace(spec, rel_path=spec.abs_path(r))
             if spec.fallback_model_id and spec.fallback_model_id in MODEL_CATALOG:
                 spec = MODEL_CATALOG[spec.fallback_model_id]
             else:

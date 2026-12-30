@@ -116,9 +116,9 @@ def _discover_pure_cpu_ggml_devices() -> Optional[Any]:
             if not dev:
                 continue
             dtype = int(dev_type_fn(dev))
-            # 0 = GGML_BACKEND_DEVICE_TYPE_CPU (native ARM NEON/I8MM/DOTPROD & x86 AVX2/VNNI SIMD kernels;
-            # avoids multi-device scheduler split overhead and strictly excludes GPU/IGPU/Metal)
-            if dtype == 0:
+            # 0 = GGML_BACKEND_DEVICE_TYPE_CPU, 3 = GGML_BACKEND_DEVICE_TYPE_ACCEL (CPU BLAS / Apple Accelerate AMX;
+            # strictly excludes GPU=1 and IGPU/Metal=2 while giving full CPU BLAS prefill speed)
+            if dtype in (0, 3):
                 cpu_devs.append(dev)
 
         if not cpu_devs:

@@ -10,11 +10,12 @@ from __future__ import annotations
 import contextlib
 import os
 import threading
+import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from ..config import MODEL_CATALOG, USER_MODELS_DIR, HarnessConfig, ModelSpec, get_config, set_active_profile
+from ..config import MODEL_CATALOG, REPO_MODELS_DIR, USER_MODELS_DIR, HarnessConfig, ModelSpec, get_config, public_model_label, set_active_profile
 from .arena import (
     CancellationRegistry,
     CancellationToken,
@@ -134,9 +135,10 @@ class HarnessRuntime:
     def _resolve_spec_on_disk(self, spec: ModelSpec) -> Optional[ModelSpec]:
         from dataclasses import replace as _dc_replace
 
-        roots = [self.config.models_dir]
-        if USER_MODELS_DIR and os.path.abspath(USER_MODELS_DIR) != os.path.abspath(self.config.models_dir):
-            roots.append(USER_MODELS_DIR)
+        roots: List[str] = []
+        for cand_r in (self.config.models_dir, REPO_MODELS_DIR, USER_MODELS_DIR):
+            if cand_r and os.path.abspath(cand_r) not in [os.path.abspath(x) for x in roots]:
+                roots.append(cand_r)
         for root in roots:
             if self._is_model_at_root(spec, root):
                 if os.path.abspath(root) == os.path.abspath(self.config.models_dir) or os.path.isabs(spec.rel_path):
@@ -424,8 +426,21 @@ class HarnessRuntime:
         elif spec.backend == "gguf" and Llama is None:
             spec = MODEL_CATALOG["qwen2.5-coder-1.5b-onnx"]
 
+        is_already_loaded = spec.model_id in getattr(self.arena, "_entries", {})
+        if not is_already_loaded and progress_callback:
+            progress_callback(
+                f"Loading {public_model_label(spec.model_id)} ({spec.quantization} {spec.backend.upper()} · ~{spec.est_ram_mb} MB) into CPU Memory Arena..."
+            )
+        t_acq0 = time.perf_counter()
         try:
-            return self.arena.acquire(spec, self._load_spec_instance, allow_stepdown=not bool(explicit_req_id))
+            inst = self.arena.acquire(spec, self._load_spec_instance, allow_stepdown=not bool(explicit_req_id))
+            if not is_already_loaded and progress_callback:
+                acq_ms = round((time.perf_counter() - t_acq0) * 1000.0)
+                if acq_ms >= 250:
+                    progress_callback(
+                        f"Loaded {public_model_label(inst.spec.model_id)} into CPU Memory Arena in {acq_ms}ms."
+                    )
+            return inst
         except Exception:
             fallback_order = [
                 spec.fallback_model_id,
