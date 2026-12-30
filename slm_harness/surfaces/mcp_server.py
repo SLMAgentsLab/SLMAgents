@@ -2701,7 +2701,7 @@ def ide_chat_turn(
                 **res,
                 "action": "generate_tests",
                 "mode": clean_mode,
-                "model_label": "SLM Coder Engine",
+                "model_label": ide_display_model_name(res.get("model_id_used") or chosen_model, via_orchestrator=via_orch),
                 "reply": reply_txt,
                 "diagnostics": [],
             }
@@ -2718,7 +2718,7 @@ def ide_chat_turn(
             **res,
             "action": "fix_issues",
             "mode": clean_mode,
-            "model_label": "SLM Coder Engine",
+            "model_label": ide_display_model_name(res.get("model_id_used") or chosen_model, via_orchestrator=via_orch),
             "reply": res.get("summary") or res.get("error") or "Auto-fix completed.",
         }
 
@@ -2800,9 +2800,9 @@ def ide_chat_turn(
             "mode": clean_mode,
         }
 
-    # 4c. Instant Contextual "How to run [it / this / the app]" (<0.5s, ensures `.venv` exists!)
+    # 4c. Instant Contextual "How to run [it / iit / this / the app]" (<0.5s, ensures `.venv` exists!)
     if not valid_attachments and re.match(
-        r"^(?:how\s+(?:do\s+i|can\s+i|to)\s+(?:run|start|launch|execute)(?:\s+(?:it|this|the\s+(?:python\s+|web\s+)?app(?:lication)?|the\s+project|the\s+code))?\s*[?.!]*)$",
+        r"^(?:how\s+(?:do\s+i|can\s+i|to)\s+(?:run|start|launch|execute)(?:\s+(?:i+t|ti|this|the\s+(?:python\s+|web\s+)?app(?:lication)?|the\s+project|the\s+code))?\s*[?.!]*)$",
         low,
     ):
         target_p = ws_abs if (ws_abs and os.path.isdir(ws_abs) and not ws_is_engine) else _resolve_target_project_dir(ws_abs, af_abs, session_id)
@@ -3346,12 +3346,29 @@ def ide_chat_turn(
         }
 
     # 5. General Coding Agent / App Builder / File Context Turn via 10-Plane Kernel
+    from ..orchestrator.cascade_router import is_small_fast_request
+
     enriched_query = msg
     sel = (selected_text or "").strip()
+    af_base_low = os.path.basename(af_abs).lower() if af_abs else ""
+    refers_specifically_to_open_file = bool(
+        af_abs
+        and (
+            (af_base_low and af_base_low in low)
+            or re.search(
+                r"\b(?:this\s+(?:file|script|module|class|function|method|page|component|stylesheet)|in\s+here\b|open\s+file|active\s+file|current\s+file)\b",
+                low,
+            )
+        )
+    )
+    refers_to_workspace_or_app = bool(
+        _REFERENTIAL_EDITOR_RE.search(msg)
+        or re.search(r"\b(?:this|the|my|our|current|active)\s+(?:app|application|webapp|web\s*app|project|workspace|repo|codebase)\b", low)
+    )
     if sel:
         fname = os.path.basename(af_abs) if af_abs else "selection"
         enriched_query = f"{msg}\n\nSelected code from `{fname}`:\n```\n{sel[:3000]}\n```"
-    elif af_abs and os.path.isfile(af_abs) and (_REFERENTIAL_EDITOR_RE.search(msg) or clean_mode == "ask"):
+    elif af_abs and os.path.isfile(af_abs) and (refers_specifically_to_open_file or (clean_mode == "ask" and not refers_to_workspace_or_app and not is_small_fast_request(msg))):
         try:
             with open(af_abs, "r", encoding="utf-8", errors="ignore") as f:
                 snippet = f.read(3500)
@@ -3359,8 +3376,8 @@ def ide_chat_turn(
         except Exception:
             pass
 
-    # Inject compact real workspace file inventory for Ask / Plan / contextual follow-ups so the model never guesses fake filenames
-    if ws_abs and os.path.isdir(ws_abs) and not ws_is_engine and (clean_mode in ("ask", "plan") or _REFERENTIAL_EDITOR_RE.search(msg)):
+    # Inject compact real workspace file inventory ONLY when the query actually asks about or references the workspace/editor
+    if ws_abs and os.path.isdir(ws_abs) and not ws_is_engine and (refers_to_workspace_or_app or (clean_mode == "plan" and not is_small_fast_request(msg))):
         try:
             proj_files_preview: List[str] = []
             for r_dir, d_names, f_names in os.walk(ws_abs):
@@ -3398,7 +3415,7 @@ def ide_chat_turn(
             enriched_query = f"{enriched_query}\n\n" + "\n\n".join(att_blocks)
 
     sess_hist_ctx = _format_ide_session_context(eff_sess_key)
-    if sess_hist_ctx and (clean_mode in ("ask", "plan") or _REFERENTIAL_EDITOR_RE.search(msg)):
+    if sess_hist_ctx and (refers_to_workspace_or_app or clean_mode == "plan") and not is_small_fast_request(msg):
         enriched_query = f"{enriched_query}\n\n[Recent Session History]\n{sess_hist_ctx}"
 
     eff_project_dir = ""
@@ -3560,6 +3577,13 @@ def ide_chat_turn(
             re.IGNORECASE,
         )
     )
+    is_standalone_chat_or_snippet = bool(
+        not valid_attachments
+        and not sel
+        and not refers_to_workspace_or_app
+        and not refers_specifically_to_open_file
+        and is_small_fast_request(msg)
+    )
     if (
         clean_mode == "agent"
         and out.agent_used in ("direct_assistant", "slm_vision_parser")
@@ -3569,6 +3593,7 @@ def ide_chat_turn(
         and not is_inside_slm_engine_folder(built_dir)
         and any(os.path.isfile(os.path.join(built_dir, m)) for m in ("index.html", "engine.py", "server.py", "app.py", "main.py"))
         and not is_readonly_q
+        and not is_standalone_chat_or_snippet
     ):
         _record_step(f"Orchestrator redirecting chat-only fallback to active workspace editor on `{built_dir}`...", kind_tag="route")
         with rt.override_model(override_model_id):
@@ -3628,7 +3653,16 @@ def ide_chat_turn(
 
     diags: List[Dict[str, Any]] = []
     passed = so.get("test_passed")
-    is_ro_turn = bool(so.get("read_only") or out.mode == "active_app_qa" or clean_mode in ("ask", "plan"))
+    is_untouched_standalone_turn = bool(not normalized_files and (is_standalone_chat_or_snippet or is_readonly_q))
+    if is_untouched_standalone_turn and not so.get("project_dir"):
+        entry_html = ""
+        primary_file = ""
+    is_ro_turn = bool(
+        so.get("read_only")
+        or out.mode == "active_app_qa"
+        or clean_mode in ("ask", "plan")
+        or is_untouched_standalone_turn
+    )
     if (
         not is_ro_turn
         and built_dir

@@ -349,23 +349,23 @@ class HarnessConfig:
 
         if role == "coding":
             if effort == "low":
-                return ["qwen2.5-coder-1.5b-onnx", "qwen2.5-coder-3b-onnx", "qwen3-4b-gguf", "qwen3.5-0.8b-onnx", "qwen3.5-0.8b-gguf"]
+                return ["qwen3.5-0.8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-onnx"]
             if effort == "high":
                 if available_ram_mb >= 5400:
                     return ["qwen3-8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-gguf"]
                 return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-gguf"]
             # medium
-            return ["qwen2.5-coder-3b-onnx", "qwen3-4b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-onnx", "qwen3.5-0.8b-gguf"]
+            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-onnx"]
 
         # primary / general
         if effort == "low":
-            return ["qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen2.5-coder-3b-onnx", "qwen3-4b-gguf", "qwen3.5-0.8b-onnx", "qwen3.5-0.8b-gguf"]
+            return ["qwen3.5-0.8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-onnx"]
         if effort == "high":
             if available_ram_mb >= 5400:
                 return ["qwen3-8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf"]
-            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-onnx", "qwen3.5-0.8b-gguf"]
+            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf", "qwen3.5-0.8b-onnx"]
         # medium
-        return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-onnx", "qwen3.5-0.8b-gguf"]
+        return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-onnx"]
 
     @staticmethod
     def _has_weights_at(spec: ModelSpec, base_dir: str) -> bool:
@@ -593,7 +593,7 @@ def set_active_profile(profile_name: str, preferred_backend: Optional[str] = Non
 
 
 # ---------------------------------------------------------------------------
-# Public-Facing Model Label Masking (Exposes ONLY Custom SLMAgents Models)
+# Public-Facing Canonical Model Name Display (Custom SLMAgents + Exact Open-Weights Names)
 # ---------------------------------------------------------------------------
 
 import re as _re
@@ -610,57 +610,54 @@ _PUBLIC_MODEL_LABELS: Dict[str, str] = {
     "slmagents-hspnet": "SLMAgents-HSPNet",
     "slm-hspnet-rag": "SLMAgents-HSPNet",
     "orchestrator": "SLM Orchestrator",
-    "slm-fast-lite-cpu": "SLM Fast Engine",
-    "slm-fast-engine": "SLM Fast Engine",
-    "slm-coder-engine": "SLM Coder Engine",
-    "slm-core-engine": "SLM Core Engine",
-    "slm-core-xl-engine": "SLM Core Engine",
-    # Internal runtime roles backed by third-party base weights (masked publicly)
-    "qwen3-8b-gguf": "SLM Power Engine",
-    "qwen3-4b-gguf": "SLM Core Engine",
-    "qwen2.5-coder-3b-onnx": "SLM Coder Engine",
-    "qwen2.5-coder-1.5b-onnx": "SLM Fast Engine",
-    "qwen2.5-1.5b-onnx": "SLM Multilingual Engine",
-    "qwen2.5-math-1.5b-onnx": "SLM Math Engine",
-    "qwen3.5-0.8b-onnx": "SLM Router Engine",
-    "qwen3.5-0.8b-gguf": "SLM Fast Engine",
-    "mxbai-embed-large-onnx": "SLM Embeddings Engine",
-    "minilm-embed-onnx": "SLM Embeddings Engine",
-    "bge-reranker-int8-onnx": "SLM Reranker Engine",
-    "whisper-small-int8-onnx": "SLM Speech Engine",
-    "qwen2-vl-2b-onnx": "SLM Vision Engine",
+    # Legacy aliases mapped to actual underlying CPU model names
+    "slm-fast-lite-cpu": "Qwen3.5-0.8B",
+    "slm-fast-engine": "Qwen2.5-Coder-1.5B-Instruct",
+    "slm-coder-engine": "Qwen2.5-Coder-3B-Instruct",
+    "slm-core-engine": "Qwen3-4B-Instruct-2507",
+    "slm-core-xl-engine": "Qwen3-8B",
+    # Third-party open-weights CPU models displayed by their actual model names
+    "qwen3-8b-gguf": "Qwen3-8B",
+    "qwen3-4b-gguf": "Qwen3-4B-Instruct-2507",
+    "qwen2.5-coder-3b-onnx": "Qwen2.5-Coder-3B-Instruct",
+    "qwen2.5-coder-1.5b-onnx": "Qwen2.5-Coder-1.5B-Instruct",
+    "qwen2.5-1.5b-onnx": "Qwen2.5-1.5B-Instruct",
+    "qwen2.5-math-1.5b-onnx": "Qwen2.5-Math-1.5B-Instruct",
+    "qwen3.5-0.8b-onnx": "Qwen3.5-0.8B",
+    "qwen3.5-0.8b-gguf": "Qwen3.5-0.8B",
+    "mxbai-embed-large-onnx": "mxbai-embed-large-v1",
+    "minilm-embed-onnx": "all-MiniLM-L6-v2",
+    "bge-reranker-int8-onnx": "bge-reranker-base",
+    "whisper-small-int8-onnx": "Whisper-Small",
+    "qwen2-vl-2b-onnx": "Qwen2-VL-2B-Instruct",
 }
 
 _PUBLIC_SANITIZE_PATTERNS = [
-    # Custom SLMAgents Text2SQL alias first
+    # Custom SLMAgents models first
     (_re.compile(r"\bqwen2\.5[-_]?(?:coder[-_]?)?text2sql(?:[-_]?onnx)?\b", _re.IGNORECASE), "SLMAgents-Text2SQL-R1-1.5B"),
-    # Specific catalog IDs
-    (_re.compile(r"\bqwen3-8b-gguf\b", _re.IGNORECASE), "SLM Power Engine"),
-    (_re.compile(r"\bqwen3-4b-gguf\b", _re.IGNORECASE), "SLM Core Engine"),
-    (_re.compile(r"\bqwen2\.5-coder-3b-onnx\b", _re.IGNORECASE), "SLM Coder Engine"),
-    (_re.compile(r"\bqwen2\.5-coder-1\.5b-onnx\b", _re.IGNORECASE), "SLM Fast Engine"),
-    (_re.compile(r"\bqwen2\.5-1\.5b-onnx\b", _re.IGNORECASE), "SLM Multilingual Engine"),
-    (_re.compile(r"\bqwen2\.5-math-1\.5b-onnx\b", _re.IGNORECASE), "SLM Math Engine"),
-    (_re.compile(r"\bqwen3\.5-0\.8b-onnx\b", _re.IGNORECASE), "SLM Router Engine"),
-    (_re.compile(r"\bqwen3\.5-0\.8b-gguf\b", _re.IGNORECASE), "SLM Fast Engine"),
-    (_re.compile(r"\b(?:qwen2[-_]?vl(?:[-_]?2b)?(?:[-_\s]?onnx)?|moondream2?(?:\s+onnx)?|florence-?2(?:[-_]?base)?(?:\s+int[48])?)\b", _re.IGNORECASE), "SLM Vision Engine"),
-    (_re.compile(r"\b(?:whisper(?:[-_\s]+(?:small|tiny|base|medium|large)(?:\.en)?)?(?:[-_\s]+int[48])?(?:[-_\s]+onnx)?)\b", _re.IGNORECASE), "SLM Speech Engine"),
-    (_re.compile(r"\b(?:kokoro[-_]?82m|piper(?:\s+onnx)?)\b", _re.IGNORECASE), "SLM Speech Engine"),
-    (_re.compile(r"\b(?:mxbai-embed-large(?:-v1)?(?:-onnx)?|all-minilm-l6-v2(?:-onnx)?|minilm-embed-onnx|bge-(?:small|micro)(?:-v\d+)?(?:-onnx)?)\b", _re.IGNORECASE), "SLM Embeddings Engine"),
-    (_re.compile(r"\b(?:bge-reranker-(?:base|large|int8)(?:-onnx)?)\b", _re.IGNORECASE), "SLM Reranker Engine"),
-    # Generic third-party model family catches
-    (_re.compile(r"\b(?:qwen[0-9.\-]*(?:[-_](?:coder|math|instruct|vl|chat|distill|[0-9.]+b|gguf|onnx|q[0-9]_k_[ms]))+)\b", _re.IGNORECASE), "SLM Core Engine"),
-    (_re.compile(r"\b(?:qwen\s*[0-9.]+\s*(?:coder|math)?\s*[0-9.]+b(?:\s*(?:gguf|onnx|instruct|int4|q4_k_m))?)\b", _re.IGNORECASE), "SLM Core Engine"),
-    (_re.compile(r"\b(?:llama[-_\s]?3(?:\.\d)?[-_\s]?[0-9.]+b(?:[-_\s]?(?:instruct|gguf|onnx|int4|q4_k_m))?)\b", _re.IGNORECASE), "SLM Core Engine"),
-    (_re.compile(r"\b(?:deepseek-r1[-_\w.]*|gemma[-_\s]?[0-9.]+[-_\w.]*|phi[-_\s]?[34](?:\.\d)?[-_\w.]*|prem-1b-sql(?:\s+gguf\s+q4_k_m)?|aya-23)\b", _re.IGNORECASE), "SLM Core Engine"),
+    (_re.compile(r"\bslm[-_]?hsp(?:net)?[-_a-z0-9]*\b", _re.IGNORECASE), "SLMAgents-HSPNet"),
+    # Normalize internal catalog IDs & legacy masked aliases to clean actual model names
+    (_re.compile(r"\bqwen3-8b-gguf\b", _re.IGNORECASE), "Qwen3-8B"),
+    (_re.compile(r"\bqwen3-4b-gguf\b", _re.IGNORECASE), "Qwen3-4B-Instruct-2507"),
+    (_re.compile(r"\bqwen2\.5-coder-3b-onnx\b", _re.IGNORECASE), "Qwen2.5-Coder-3B-Instruct"),
+    (_re.compile(r"\bqwen2\.5-coder-1\.5b-onnx\b", _re.IGNORECASE), "Qwen2.5-Coder-1.5B-Instruct"),
+    (_re.compile(r"\bqwen2\.5-1\.5b-onnx\b", _re.IGNORECASE), "Qwen2.5-1.5B-Instruct"),
+    (_re.compile(r"\bqwen2\.5-math-1\.5b-onnx\b", _re.IGNORECASE), "Qwen2.5-Math-1.5B-Instruct"),
+    (_re.compile(r"\bqwen3\.5-0\.8b-(?:gguf|onnx)\b", _re.IGNORECASE), "Qwen3.5-0.8B"),
+    (_re.compile(r"\bqwen2-vl-2b-onnx\b", _re.IGNORECASE), "Qwen2-VL-2B-Instruct"),
+    (_re.compile(r"\bwhisper-small-int8-onnx\b", _re.IGNORECASE), "Whisper-Small"),
+    (_re.compile(r"\bmxbai-embed-large-onnx\b", _re.IGNORECASE), "mxbai-embed-large-v1"),
+    (_re.compile(r"\bminilm-embed-onnx\b", _re.IGNORECASE), "all-MiniLM-L6-v2"),
+    (_re.compile(r"\bbge-reranker-int8-onnx\b", _re.IGNORECASE), "bge-reranker-base"),
 ]
 
 
 def public_model_label(model_id: Optional[str]) -> str:
     """
-    Maps any internal runtime model identifier to a public-safe SLMAgents engine name.
-    Custom models built in SLMAgents (`SLMAgents-HSPNet`, `SLMAgents-Text2SQL-R1-1.5B`)
-    are preserved verbatim; all third-party base weights are covered with SLMAgents engine labels.
+    Maps any internal runtime model identifier to its canonical display name:
+    - Custom SLMAgents models: `SLMAgents-HSPNet`, `SLMAgents-Text2SQL-R1-1.5B`
+    - Third-party open-weights CPU models: actual model names (`Qwen3.5-0.8B`,
+      `Qwen2.5-Coder-1.5B-Instruct`, `Qwen2.5-Coder-3B-Instruct`, `Qwen3-4B-Instruct-2507`, `Qwen3-8B`).
     """
     raw = (model_id or "").strip()
     if not raw:
@@ -672,38 +669,38 @@ def public_model_label(model_id: Optional[str]) -> str:
         return "SLMAgents-HSPNet"
     if "text2sql" in low or "slmagents-text2sql" in low:
         return "SLMAgents-Text2SQL-R1-1.5B"
-    if any(k in low for k in ("qwen2-vl", "moondream", "florence")):
-        return "SLM Vision Engine"
-    if any(k in low for k in ("whisper", "kokoro", "piper", "moonshine")):
-        return "SLM Speech Engine"
-    if any(k in low for k in ("mxbai", "minilm", "nomic", "bge-small", "bge-micro")):
-        return "SLM Embeddings Engine"
-    if "reranker" in low or "bge-rerank" in low:
-        return "SLM Reranker Engine"
-    if any(
-        k in low
-        for k in (
-            "qwen", "llama", "phi-3", "phi3", "phi-4", "gemma", "mistral",
-            "deepseek", "smollm", "granite", "deberta", "bartowski", "unsloth",
-            "onnx-community", "prem-1b", "aya-23",
-        )
-    ):
-        if "coder" in low:
-            return "SLM Coder Engine"
-        if "math" in low:
-            return "SLM Math Engine"
-        if "0.8b" in low or "router" in low:
-            return "SLM Router Engine"
-        if "8b" in low:
-            return "SLM Power Engine"
-        if "1.5b" in low:
-            return "SLM Fast Engine"
-        return "SLM Core Engine"
+    if raw.startswith("hf:"):
+        parts = raw[3:].split(":", 1)
+        return f"{parts[0]} ({parts[1]})" if len(parts) == 2 else parts[0]
+    if "qwen3.5" in low and "0.8b" in low:
+        return "Qwen3.5-0.8B"
+    if "qwen2.5" in low and "coder" in low and "1.5b" in low:
+        return "Qwen2.5-Coder-1.5B-Instruct"
+    if "qwen2.5" in low and "coder" in low and "3b" in low:
+        return "Qwen2.5-Coder-3B-Instruct"
+    if "qwen3" in low and "4b" in low:
+        return "Qwen3-4B-Instruct-2507"
+    if "qwen3" in low and "8b" in low:
+        return "Qwen3-8B"
+    if "qwen2.5" in low and "math" in low and "1.5b" in low:
+        return "Qwen2.5-Math-1.5B-Instruct"
+    if "qwen2.5" in low and "1.5b" in low:
+        return "Qwen2.5-1.5B-Instruct"
+    if "qwen2-vl" in low:
+        return "Qwen2-VL-2B-Instruct"
+    if "whisper" in low:
+        return "Whisper-Small"
+    if "mxbai" in low:
+        return "mxbai-embed-large-v1"
+    if "minilm" in low:
+        return "all-MiniLM-L6-v2"
+    if "bge-rerank" in low or "reranker" in low:
+        return "bge-reranker-base"
     return raw
 
 
 def sanitize_public_model_names(text: Optional[str]) -> str:
-    """Covers third-party model identifiers inside user-visible runtime thoughts, status pills, and markdown."""
+    """Normalizes internal catalog IDs inside runtime thoughts, status pills, and markdown to clean actual model names."""
     if not text:
         return ""
     out = str(text)

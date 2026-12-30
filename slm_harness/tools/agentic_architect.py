@@ -148,9 +148,25 @@ _TARGETS_EXISTING_WORKSPACE_PREP_RE = re.compile(
 )
 
 _SINGLE_SNIPPET_QUESTION_RE = re.compile(
-    r"^\s*(?:write|implement|show\s+me)\s+(?:a\s+|an\s+)?(?:single\s+|one[\s\-]*line\s+|short\s+)?"
-    r"(?:python|javascript|js|sql|bash|regex|c\+\+|java|rust|go)\s+"
-    r"(?:function|one[\s\-]*liner|snippet|expression|query)\b",
+    r"^\s*(?:/(?:ask|agent|low|medium|fast)\s+)*"
+    r"(?:(?:please|can\s+you|could\s+you|just|now|quickly)\s+)*"
+    r"(?:"
+    r"(?:write|implement|show(?:\s+me)?|give(?:\s+me)?|generate|provide|print|share|create)\s+"
+    r"(?:a\s+|an\s+|the\s+)?(?:single\s+|one[\s\-]*line\s+|short\s+|simple\s+|quick\s+|small\s+|clean\s+|sample\s+|example\s+)?"
+    r"(?:(?:python|python3|javascript|js|typescript|ts|sql|bash|shell|sh|regex|c\+\+|cpp|c|java|rust|go|golang|ruby|php)\s+)?"
+    r"(?:function|one[\s\-]*liner|snippet|expression|query|script|program|code|class|method|algorithm|example|solution|decorator|generator|comprehension|command)\b"
+    r"|(?:i\s+(?:just\s+)?(?:want|need)\s+(?:only\s+|just\s+)?(?:the\s+|a\s+|an\s+)?(?:(?:python|js|javascript|ts|sql|bash)\s+)?(?:code|script|snippet|function|program|solution|example)\b)"
+    r"|(?:(?:just|only)\s+(?:give\s+me\s+|show\s+me\s+)?(?:the\s+)?(?:(?:python|js|javascript|ts|sql|bash)\s+)?code\b)"
+    r"|(?:code\s+only\b)"
+    r")",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_ACTIVE_APP_TARGET_IN_SNIPPET_RE = re.compile(
+    r"\b(?:in\s+(?:this|the|my|our|current|active)\s+(?:app|webapp|web\s*app|application|project|workspace|repo|codebase|file)|"
+    r"for\s+(?:this|the|my|current|active)\s+(?:app|webapp|web\s*app|application|project)|"
+    r"(?:index\.html|styles\.css|app\.js|engine\.py|server\.py|test_project\.py)|"
+    r"/projects/[a-z0-9_\-]+)\b",
     re.IGNORECASE,
 )
 
@@ -326,6 +342,10 @@ _PROJECT_GENERIC_WORDS = frozenset({
     "app", "application", "web", "webapp", "website", "project", "tool", "system", "platform",
     "studio", "dashboard", "custom", "my", "the", "a", "an", "and", "for", "of", "with", "it",
     "this", "that", "please", "canvas", "live", "local", "build", "make", "code", "file",
+    "python", "python3", "javascript", "typescript", "html", "css", "json", "sql", "bash",
+    "shell", "java", "rust", "golang", "script", "scripts", "program", "function", "functions",
+    "class", "method", "algorithm", "snippet", "module", "query", "write", "compute", "calculate",
+    "example", "solution", "caching", "cache", "sequence",
 })
 
 
@@ -599,6 +619,24 @@ def resolve_active_project_for_query(
     )
 
 
+def _extract_user_head_query(raw_query: str) -> str:
+    """
+    Strips IDE/editor context blocks appended after the user's actual typed message
+    so appended file contents (like `index.html`) never pollute intent classification.
+    """
+    q = (raw_query or "").strip()
+    for sep in (
+        "\n\nActive editor file (",
+        "\n\nSelected code from ",
+        "\n\n[Active Workspace Context:",
+        "\n\nAttached file ",
+        "\n\n[Recent Session History]",
+    ):
+        if sep in q:
+            q = q.split(sep, 1)[0].strip()
+    return q
+
+
 def classify_active_app_query(
     user_query: str,
     project_dir: str = "",
@@ -612,12 +650,16 @@ def classify_active_app_query(
       - `'ask_app'`: read-only architecture/codebase Q&A or review on the active app
       - `'run_verify'`: run/launch/open/preview/test/stop the active app (typo-tolerant, e.g. 'rin finance optimizer')
       - `'modify'`: contextual refinement, bug report, or feature addition in the app's context
-      - `'none'`: greeting, unrelated Q&A, or brand-new unrelated project build
+      - `'none'`: greeting, unrelated Q&A, standalone code snippet, or brand-new unrelated project build
     """
-    q = (user_query or "").strip()
+    q = _extract_user_head_query(user_query)
     if not q:
         return "none"
-    if _SINGLE_SNIPPET_QUESTION_RE.match(q):
+    if (
+        _SINGLE_SNIPPET_QUESTION_RE.match(q)
+        and not _EXPLICIT_ACTIVE_APP_TARGET_IN_SNIPPET_RE.search(q)
+        and not _FULL_MULTI_FILE_APP_CUE_RE.search(q)
+    ):
         return "none"
 
     ctx = project_ctx or (extract_project_identity_tokens(project_dir) if project_dir else {})
@@ -772,7 +814,7 @@ def classify_active_app_query(
         return "modify"
 
     app_context_cues = re.search(
-        r"\b(?:ui|u\.i\.|dom|html|css|body|head|script|style|preview|canvas|buttons?|charts?|graphs?|tables?|cards?|forms?|inputs?|dropdowns?|select|"
+        r"\b(?:ui|u\.i\.|dom|html|css|body|head|script\.js|style|preview|canvas|buttons?|charts?|graphs?|tables?|cards?|forms?|inputs?|dropdowns?|select|"
         r"numbers?|digits?|operators?|keys?|keypad|display|"
         r"modal|dialog|popup|sidebar|navbar|header|footer|tab|tabs|drawer|accordion|collapsible|tooltip|badge|toast|notification|banner|"
         r"endpoint|route|api|sqlite|database|localstorage|persist|persistence|storage|export|import|csv|pdf|json|dark\s*mode|light\s*mode|"
@@ -4722,7 +4764,7 @@ class AgenticSoftwareArchitect:
             md = [
                 f"## ✅ Phase {completed_now} of {total_phases} Built & Verified: **{last_ph_built['title']}**",
                 "",
-                f"Synthesized from scratch by `{public_model_label(last_model_id) or 'SLM Core Engine'}` in {ws_storage_desc} and verified with `unittest` (`{latest_tests_run}` tests in `{latest_test_ms:.1f} ms`). You can inspect the generated code and test output right now in the **Code & Terminal Canvas**.",
+                f"Synthesized from scratch by `{public_model_label(last_model_id) or 'Qwen3-4B-Instruct-2507'}` in {ws_storage_desc} and verified with `unittest` (`{latest_tests_run}` tests in `{latest_test_ms:.1f} ms`). You can inspect the generated code and test output right now in the **Code & Terminal Canvas**.",
                 "",
                 f"### 📁 Workspace Files After Phase {completed_now}/{total_phases}",
                 "| File | Lines | Size | SHA-256 |",
@@ -6993,7 +7035,7 @@ process.stdout.write(JSON.stringify({ issues }));
             md_done = [
                 f"## ✅ Built & Verified: **{proj_name}**",
                 "",
-                f"Synthesized directly as a fast, self-contained interactive Web UI (`index.html`) by `{public_model_label(model_id) or 'SLM Fast Engine'}` in {ws_storage_desc}.",
+                f"Synthesized directly as a fast, self-contained interactive Web UI (`index.html`) by `{public_model_label(model_id) or 'Qwen3.5-0.8B'}` in {ws_storage_desc}.",
                 "",
                 f"- **Live Interactive Preview:** `{live_url}` *(open in Split-Screen Canvas)*",
                 f"- **Workspace Storage:** {ws_storage_desc}",

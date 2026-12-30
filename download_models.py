@@ -33,6 +33,14 @@ AGENT_MODELS: List[Dict[str, Any]] = [
         ],
     },
     {
+        "name": "Qwen3.5 0.8B Q8_0 GGUF (Ultra-Fast ~40-75 tok/s Pure-CPU Coding, Q&A & Fast Lane Engine)",
+        "kind": "gguf_file",
+        "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+        "filename": "Qwen3.5-0.8B-Q8_0.gguf",
+        "dir": "gguf",
+        "profiles": ["lite", "balanced", "power"],
+    },
+    {
         "name": "Qwen3 8B Q4_K_M GGUF (Power Deep Reasoning & Coding Engine)",
         "kind": "gguf_file",
         "repo": "bartowski/Qwen_Qwen3-8B-GGUF",

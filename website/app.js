@@ -2807,26 +2807,48 @@ function formatPublicModelLabel(rawModel) {
   if (low.includes("text2sql") || low.includes("slmagents-text2sql")) {
     return "SLMAgents-Text2SQL-R1-1.5B";
   }
-  if (low.includes("qwen2-vl") || low.includes("moondream") || low.includes("florence")) {
-    return "SLM Vision Engine";
+  if (low === "orchestrator" || low === "slm orchestrator") {
+    return "SLM Orchestrator";
   }
-  if (low.includes("whisper") || low.includes("kokoro") || low.includes("piper") || low.includes("moonshine")) {
-    return "SLM Speech Engine";
+  if (s.startsWith("hf:")) {
+    const parts = s.slice(3).split(":");
+    return parts.length >= 2 ? `${parts[0]} (${parts.slice(1).join(":")})` : parts[0];
   }
-  if (low.includes("mxbai") || low.includes("minilm") || low.includes("bge-small") || low.includes("bge-micro")) {
-    return "SLM Embeddings Engine";
+  if ((low.includes("qwen3.5") && low.includes("0.8b")) || low === "slm-fast-lite-cpu" || low === "slm router engine") {
+    return "Qwen3.5-0.8B";
+  }
+  if ((low.includes("qwen2.5") && low.includes("coder") && low.includes("1.5b")) || low === "slm-fast-engine" || low === "slm fast engine") {
+    return "Qwen2.5-Coder-1.5B-Instruct";
+  }
+  if ((low.includes("qwen2.5") && low.includes("coder") && low.includes("3b")) || low === "slm-coder-engine" || low === "slm coder engine") {
+    return "Qwen2.5-Coder-3B-Instruct";
+  }
+  if ((low.includes("qwen3") && low.includes("4b")) || low === "slm-core-engine" || low === "slm core engine") {
+    return "Qwen3-4B-Instruct-2507";
+  }
+  if ((low.includes("qwen3") && low.includes("8b")) || low === "slm-core-xl-engine" || low === "slm power engine") {
+    return "Qwen3-8B";
+  }
+  if (low.includes("qwen2.5") && low.includes("math") && low.includes("1.5b")) {
+    return "Qwen2.5-Math-1.5B-Instruct";
+  }
+  if (low.includes("qwen2.5") && low.includes("1.5b")) {
+    return "Qwen2.5-1.5B-Instruct";
+  }
+  if (low.includes("qwen2-vl")) {
+    return "Qwen2-VL-2B-Instruct";
+  }
+  if (low.includes("whisper")) {
+    return "Whisper-Small";
+  }
+  if (low.includes("mxbai")) {
+    return "mxbai-embed-large-v1";
+  }
+  if (low.includes("minilm")) {
+    return "all-MiniLM-L6-v2";
   }
   if (low.includes("reranker") || low.includes("bge-rerank")) {
-    return "SLM Reranker Engine";
-  }
-  if (/(qwen|llama|phi-?3|phi-?4|gemma|mistral|deepseek|smollm|granite|deberta|bartowski|unsloth|prem-1b|aya-23)/i.test(s)) {
-    if (low.includes("coder") && low.includes("1.5b")) return "SLM Fast Engine";
-    if (low.includes("coder")) return "SLM Coder Engine";
-    if (low.includes("math")) return "SLM Math Engine";
-    if (low.includes("0.8b") || low.includes("router")) return "SLM Router Engine";
-    if (low.includes("8b")) return "SLM Power Engine";
-    if (low.includes("1.5b")) return "SLM Fast Engine";
-    return "SLM Core Engine";
+    return "bge-reranker-base";
   }
   return s;
 }
@@ -2835,18 +2857,19 @@ function sanitizePublicThoughtText(text) {
   let out = String(text || "");
   if (!out) return "";
   out = out.replace(/\bqwen2\.5[-_]?(?:coder[-_]?)?text2sql(?:[-_]?onnx)?\b/gi, "SLMAgents-Text2SQL-R1-1.5B");
-  out = out.replace(/\bqwen3-8b-gguf\b/gi, "SLM Power Engine");
-  out = out.replace(/\bqwen3-4b-gguf\b/gi, "SLM Core Engine");
-  out = out.replace(/\bqwen2\.5-coder-3b-onnx\b/gi, "SLM Coder Engine");
-  out = out.replace(/\bqwen2\.5-coder-1\.5b-onnx\b/gi, "SLM Fast Engine");
-  out = out.replace(/\bqwen2\.5-1\.5b-onnx\b/gi, "SLM Multilingual Engine");
-  out = out.replace(/\bqwen2\.5-math-1\.5b-onnx\b/gi, "SLM Math Engine");
-  out = out.replace(/\bqwen3\.5-0\.8b-onnx\b/gi, "SLM Router Engine");
-  out = out.replace(/\b(?:qwen2[-_]?vl(?:[-_]?2b)?(?:[-_\s]?onnx)?|moondream2?(?:\s+onnx)?|florence-?2(?:[-_]?base)?(?:\s+int[48])?)\b/gi, "SLM Vision Engine");
-  out = out.replace(/\b(?:whisper(?:[-_\s]+(?:small|tiny|base|medium|large)(?:\.en)?)?(?:[-_\s]+int[48])?(?:[-_\s]+onnx)?|kokoro[-_]?82m)\b/gi, "SLM Speech Engine");
-  out = out.replace(/\b(?:mxbai-embed-large(?:-v1)?(?:-onnx)?|all-minilm-l6-v2(?:-onnx)?|minilm-embed-onnx|bge-(?:small|micro)(?:-v\d+)?(?:-onnx)?)\b/gi, "SLM Embeddings Engine");
-  out = out.replace(/\b(?:bge-reranker-(?:base|large|int8)(?:-onnx)?)\b/gi, "SLM Reranker Engine");
-  out = out.replace(/\bqwen[0-9.\-]*(?:[-_](?:coder|math|instruct|vl|chat|distill|[0-9.]+b|gguf|onnx|q[0-9]_k_[ms]))+\b/gi, "SLM Core Engine");
+  out = out.replace(/\bslm[-_]?hsp(?:net)?[-_a-z0-9]*\b/gi, "SLMAgents-HSPNet");
+  out = out.replace(/\bqwen3-8b-gguf\b/gi, "Qwen3-8B");
+  out = out.replace(/\bqwen3-4b-gguf\b/gi, "Qwen3-4B-Instruct-2507");
+  out = out.replace(/\bqwen2\.5-coder-3b-onnx\b/gi, "Qwen2.5-Coder-3B-Instruct");
+  out = out.replace(/\bqwen2\.5-coder-1\.5b-onnx\b/gi, "Qwen2.5-Coder-1.5B-Instruct");
+  out = out.replace(/\bqwen2\.5-1\.5b-onnx\b/gi, "Qwen2.5-1.5B-Instruct");
+  out = out.replace(/\bqwen2\.5-math-1\.5b-onnx\b/gi, "Qwen2.5-Math-1.5B-Instruct");
+  out = out.replace(/\bqwen3\.5-0\.8b-(?:gguf|onnx)\b/gi, "Qwen3.5-0.8B");
+  out = out.replace(/\bqwen2-vl-2b-onnx\b/gi, "Qwen2-VL-2B-Instruct");
+  out = out.replace(/\bwhisper-small-int8-onnx\b/gi, "Whisper-Small");
+  out = out.replace(/\bmxbai-embed-large-onnx\b/gi, "mxbai-embed-large-v1");
+  out = out.replace(/\bminilm-embed-onnx\b/gi, "all-MiniLM-L6-v2");
+  out = out.replace(/\bbge-reranker-int8-onnx\b/gi, "bge-reranker-base");
   return out;
 }
 

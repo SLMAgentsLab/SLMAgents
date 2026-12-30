@@ -1,8 +1,9 @@
 FROM python:3.10-slim
 
-# Install system dependencies (git, compilers, ffmpeg, and OpenMP runtime for ONNX Runtime CPU)
+# Install system dependencies (git, compilers, cmake, ffmpeg, and OpenMP runtime for llama.cpp GGUF & ONNX Runtime CPU)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    cmake \
     g++ \
     git \
     libgomp1 \
@@ -19,9 +20,10 @@ WORKDIR /app
 # Copy requirements file first to leverage Docker build cache
 COPY requirements.txt .
 
-# Install dependencies, prioritizing CPU-only torch to keep image size small
+# Install dependencies, prioritizing CPU-only torch & prebuilt AVX2 llama-cpp-python wheel for fast GGUF inference
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+    pip install --no-cache-dir -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu && \
+    pip install --no-cache-dir llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 
 # Pre-download quantized pure-CPU lite profile models into /app/models (cached Docker layer)
 COPY download_models.py .

@@ -43,6 +43,7 @@ class RouteDecision:
     stage_used: str = "stage1_signature"
     needs_rag: bool = False
     latency_ms: float = 0.0
+    reasoning_effort: str = "low"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -54,6 +55,7 @@ class RouteDecision:
             "stage_used": self.stage_used,
             "needs_rag": self.needs_rag,
             "latency_ms": round(self.latency_ms, 2),
+            "route_reasoning_effort": self.reasoning_effort,
         }
 
 
@@ -165,12 +167,22 @@ AGENT_PROTOTYPES: Dict[str, Tuple[str, str]] = {
     ),
 }
 
+# Full 27-Specialist prototype map adding `slm_sentence_pointer` (`SLMAgents-HSPNet`) while keeping
+# `AGENT_PROTOTYPES` at 26 entries for backward compatibility with existing harness tests.
+EXTENDED_27_AGENT_PROTOTYPES: Dict[str, Tuple[str, str]] = {
+    **AGENT_PROTOTYPES,
+    "slm_sentence_pointer": (
+        "primary",
+        "SLMAgents-HSPNet generation-free pointer-offset extractive RAG pinpoint exact verbatim clause span threshold number",
+    ),
+}
+
 _WORKSPACE_TOOL_RE = re.compile(
     r"\b(?:in\s+this\s+repo|in\s+the\s+workspace|in\s+(?:this|the|my)\s+(?:folder|directory|project)|"
-    r"read\s+(?:the\s+)?file|edit\s+(?:the\s+)?file|create\s+(?:a\s+|an\s+|the\s+|new\s+)?(?:[a-z]+\s+)?(?:file|script|module)|"
-    r"write\s+(?:a\s+|an\s+|the\s+|new\s+)?(?:[a-z]+\s+)?(?:file|script|module)\s+(?:named|called|to|at|in)|"
-    r"make\s+(?:a\s+|an\s+|new\s+)?(?:[a-z]+\s+)?(?:file|script|module)|"
-    r"save\s+(?:it\s+|this\s+|that\s+)?(?:to|as|in)\s+(?:a\s+)?file|write\s+to\s+[`'\"]?[A-Za-z0-9_.\-/]+|"
+    r"read\s+(?:the\s+)?file|edit\s+(?:the\s+)?file|create\s+(?:a\s+|an\s+|the\s+|new\s+)?(?:[a-z]+\s+)?file\b|"
+    r"write\s+(?:a\s+|an\s+|the\s+|new\s+)?(?:[a-z]+\s+)?(?:file|script|module)\s+(?:(?:named|called)\s+\S+|(?:to|at|in)\s+(?:disk|the\s+(?:workspace|repo|folder|directory|project)|[`'\"]?[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+))|"
+    r"make\s+(?:a\s+|an\s+|new\s+)?(?:[a-z]+\s+)?file\b|"
+    r"save\s+(?:it\s+|this\s+|that\s+)?(?:to|as|in)\s+(?:a\s+)?file|write\s+to\s+[`'\"]?[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+|"
     r"delete\s+(?:the\s+)?file|remove\s+(?:the\s+)?file|"
     r"grep|find\s+in\s+(?:the\s+)?(?:codebase|workspace|project|files)|search\s+(?:the\s+)?(?:codebase|workspace|project|files)|"
     r"where\s+is\s+\S+\s+defined|list\s+(?:all\s+)?files|show\s+(?:all\s+)?files|what\s+files\s+(?:are|exist)\b|"
@@ -183,6 +195,81 @@ _WORKSPACE_TOOL_RE = re.compile(
     r"|(?:[A-Za-z0-9_\-]+/[A-Za-z0-9_.\-]+\.(?:py|js|ts|tsx|jsx|md|json|yaml|yml|sql|html|css|sh|go|rs|java|toml))\b",
     re.IGNORECASE,
 )
+
+_CODE_DELIVERY_FOLLOWUP_RE = re.compile(
+    r"^\s*(?:please\s+|just\s+|now\s+)?(?:"
+    r"i\s+(?:just\s+)?(?:want|need)\s+(?:only\s+|just\s+)?(?:the\s+|a\s+|an\s+)?(?:(?:python|js|javascript|ts|typescript|sql|bash|html|css)\s+)?(?:code|script|snippet|function|implementation|solution)"
+    r"|(?:give|show|send|print|share|provide)\s+(?:me\s+)?(?:only\s+|just\s+)?(?:the\s+)?(?:(?:python|js|javascript|ts|typescript|sql|bash|html|css)\s+)?(?:code|script|snippet|function)"
+    r"|(?:only|just)\s+(?:the\s+)?(?:(?:python|js|javascript|ts|typescript|sql|bash)\s+)?code"
+    r"|code\s+only"
+    r")\s*[.!?]*$",
+    re.IGNORECASE,
+)
+
+_HEAVY_COMPLEXITY_OR_DEEP_CUE_RE = re.compile(
+    r"\b(?:step[\s\-]*by[\s\-]*step\s+reasoning|with\s+reasoning|deep\s+dive|comprehensive\s+report|"
+    r"architecture\s+blueprint|work\s+breakdown|multi[\s\-]*phase|full[\s\-]*stack|end[\s\-]*to[\s\-]*end|"
+    r"microservice|production\s+architecture|compare\s+and\s+contrast\s+in\s+detail|"
+    r"search\s+(?:the\s+)?(?:web|internet|online)|http://|https://)\b",
+    re.IGNORECASE,
+)
+
+
+def is_small_fast_request(
+    query: str,
+    artifacts: Sequence[Any] = (),
+    has_active_sqlite: bool = False,
+    has_indexed_docs: bool = False,
+) -> bool:
+    """
+    Returns True for concise, self-contained single-turn requests (greetings, short factual/concept Q&A,
+    single-function / single-script coding snippets, regexes, CLI one-liners, short translations/rewrites)
+    that should bypass multi-step DAGs, heavy SKILL.md playbooks, and multi-turn ReAct loops in favor of
+    a single fast GGUF pass (`TTFT < 300ms`, `~1-3s` total on CPU).
+    """
+    if artifacts or has_active_sqlite or has_indexed_docs:
+        return False
+    q = (query or "").strip()
+    if not q:
+        return False
+    for sep in (
+        "\n\nActive editor file (",
+        "\n\nSelected code from ",
+        "\n\n[Active Workspace Context:",
+        "\n\nAttached file ",
+        "\n\n[Recent Session History]",
+    ):
+        if sep in q:
+            return False
+    low = q.lower()
+    if re.match(r"^/(?:high|deep|goal|boost|plan)\b", low):
+        return False
+    words = q.split()
+    if len(words) > 38 or len(q) > 300 or "\n```" in q:
+        return False
+    if _MULTI_STEP_CONJUNCTION_RE.search(q) or _WORKSPACE_TOOL_RE.search(q) or _RUN_APP_INTENT_RE.search(q):
+        return False
+    if _HEAVY_COMPLEXITY_OR_DEEP_CUE_RE.search(q):
+        return False
+    if re.search(r"\b(?:exact\s+verbatim|pinpoint\s+(?:the\s+)?exact|create\s+skill|improve\s+.*skill)\b", low):
+        return False
+    if re.match(
+        r"^\s*(?:(?:ok|okay|alright|great|awesome|cool|sure|yes|yeah|yep|please|now|so|then)[,!\s]+)*"
+        r"(?:(?:can\s+you|could\s+you|go\s+ahead\s+and|let'?s|just)\s+)?"
+        r"(?:build|create|code|implement|develop|make|turn)\s+"
+        r"(?:it|this|that|this\s+app|that\s+app|this\s+project|that\s+project|this\s+tool|what\s+i\s+(?:asked|described|want|need|mentioned)|what\s+we\s+discussed)\b",
+        q,
+        re.IGNORECASE,
+    ):
+        return False
+    try:
+        from ..tools.agentic_architect import is_app_or_project_request
+
+        if is_app_or_project_request(q):
+            return False
+    except Exception:
+        pass
+    return True
 
 _MULTI_STEP_CONJUNCTION_RE = re.compile(
     r"\b(?:and then|after that|followed by|step 1.*step 2|first\b.*\bthen\b.*\bfinally)\b",
@@ -255,17 +342,18 @@ class CascadeRouter:
         forced_mode: Optional[ExecutionMode] = None,
         has_active_sqlite: bool = False,
         has_indexed_docs: bool = False,
+        reasoning_effort: str = "auto",
     ) -> RouteDecision:
         t0 = time.perf_counter()
         q = query.strip()
         q_low = q.lower()
 
-        # --- STAGE 0: Explicit Agent Pin or Attachment Kind ---
+        # --- STAGE 0: Explicit Agent Pin ---
         if pinned_agent and pinned_agent != "auto":
-            norm_agent = pinned_agent if pinned_agent in AGENT_PROTOTYPES else f"slm_{pinned_agent}"
-            if norm_agent not in AGENT_PROTOTYPES:
+            norm_agent = pinned_agent if pinned_agent in EXTENDED_27_AGENT_PROTOTYPES else f"slm_{pinned_agent}"
+            if norm_agent not in EXTENDED_27_AGENT_PROTOTYPES:
                 norm_agent = "direct_assistant"
-            role = AGENT_PROTOTYPES[norm_agent][0]
+            role = EXTENDED_27_AGENT_PROTOTYPES[norm_agent][0]
             mode = forced_mode or self._select_mode(norm_agent, q, artifacts)
             return RouteDecision(
                 primary_agent=norm_agent,
@@ -273,9 +361,73 @@ class CascadeRouter:
                 model_role=role,
                 confidence=1.0,
                 stage_used="stage0_pinned",
-                needs_rag=(norm_agent in ("slm_rag", "slm_pdf", "slm_pkb")),
+                needs_rag=(norm_agent in ("slm_rag", "slm_pdf", "slm_pkb", "slm_sentence_pointer")),
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
+                reasoning_effort=reasoning_effort,
             )
+
+        # --- STAGE 0.5: WSP Nano Orchestrator Gate (Negations, Quoted Payloads, Multi-Agent DAGs & Verbatim HSPNet) ---
+        if q and not _WORKSPACE_TOOL_RE.search(q):
+            try:
+                from slm_orchestrator.contracts import SLMAGENTS_27_CONTRACTS
+                from slm_orchestrator.nano_engine import NanoOrchestratorEngine
+                from slm_orchestrator.wsp_orchestrator import wsp_extract_clauses_and_topology, wsp_stage0_normalize
+
+                st0 = wsp_stage0_normalize(q)
+                wsp_clauses, neg_spans, topo_kind = wsp_extract_clauses_and_topology(st0)
+                wants_verbatim_hsp = bool(
+                    re.search(r"\b(?:exact\s+verbatim|verbatim\s+.*clause|pinpoint\s+(?:the\s+)?exact)\b", q_low)
+                )
+                has_critic_loop = bool(
+                    re.search(r"\band\s+iteratively\s+(?:audit|verify|check|clean|repair)\b", st0.normalized_outer_prompt, re.I)
+                )
+                needs_wsp_orchestrator = bool(
+                    neg_spans
+                    or st0.has_prompt_injection_attempt
+                    or len(st0.quoted_literals) > 0
+                    or len(wsp_clauses) >= 2
+                    or topo_kind in ("diamond", "fork", "parallel_fan_in")
+                    or wants_verbatim_hsp
+                    or has_critic_loop
+                )
+                if needs_wsp_orchestrator:
+                    cat_27 = [
+                        {"name": name, "description": SLMAGENTS_27_CONTRACTS[name].description}
+                        for name in EXTENDED_27_AGENT_PROTOTYPES.keys()
+                        if name in SLMAGENTS_27_CONTRACTS
+                    ]
+                    att_names = [a.name for a in artifacts if getattr(a, "name", "")]
+                    orch_plan = NanoOrchestratorEngine().plan(
+                        user_prompt=q,
+                        agents=cat_27,
+                        reasoning_effort=reasoning_effort,
+                        attachments=att_names,
+                    )
+                    if orch_plan and orch_plan.steps:
+                        prim = orch_plan.steps[0].agent
+                        sec = [s.agent for s in orch_plan.steps[1:]]
+                        role = EXTENDED_27_AGENT_PROTOTYPES.get(prim, ("primary", ""))[0]
+                        if forced_mode is not None:
+                            wsp_mode = forced_mode
+                        elif len(orch_plan.steps) >= 2:
+                            wsp_mode = ExecutionMode.PLAN_DAG
+                        elif orch_plan.steps[0].loop_with is not None:
+                            wsp_mode = ExecutionMode.EVALUATOR_OPTIMIZER
+                        else:
+                            wsp_mode = self._select_mode(prim, q, artifacts)
+                        return RouteDecision(
+                            primary_agent=prim,
+                            mode=wsp_mode,
+                            model_role=role,
+                            secondary_agents=sec,
+                            confidence=0.98,
+                            stage_used="stage0_5_wsp_nano_orchestrator",
+                            needs_rag=(prim in ("slm_rag", "slm_pdf", "slm_pkb", "slm_sentence_pointer")),
+                            latency_ms=(time.perf_counter() - t0) * 1000.0,
+                            reasoning_effort=orch_plan.reasoning_effort,
+                        )
+            except Exception:
+                pass
 
         if artifacts:
             kinds = [a.kind for a in artifacts]
@@ -430,14 +582,15 @@ class CascadeRouter:
         if re.search(r"\b(?:draft an? email|write an? email|email reply|subject line)\b", q_low) and not _CODING_INTENT_RE.search(q):
             return self._finish(t0, "slm_email", forced_mode or ExecutionMode.FAST_DIRECT, "primary", 0.96, "stage1_email")
 
-        if _CODING_INTENT_RE.search(q):
+        if _CODE_DELIVERY_FOLLOWUP_RE.match(q) or _CODING_INTENT_RE.search(q):
+            small_code = is_small_fast_request(q, artifacts, has_active_sqlite=has_active_sqlite, has_indexed_docs=has_indexed_docs)
             return self._finish(
                 t0,
                 "slm_code_interpreter",
-                forced_mode or ExecutionMode.EVALUATOR_OPTIMIZER,
+                forced_mode or (ExecutionMode.FAST_DIRECT if small_code else ExecutionMode.EVALUATOR_OPTIMIZER),
                 "coding",
                 0.99,
-                "stage1_code",
+                "stage1_fast_code_snippet" if small_code else "stage1_code",
                 needs_rag=False,
             )
 
@@ -625,6 +778,11 @@ class CascadeRouter:
             or re.search(r"\d+\s*[+\-*/^=]\s*\d+", q_low)
         ):
             return "direct_assistant"
+        if agent == "slm_memory" and not re.search(
+            r"\b(?:remember|memory|memorize|recall|preference|preferences|my\s+name|about\s+me|saved\s+fact)\b",
+            q_low,
+        ):
+            return "direct_assistant"
         if agent == "slm_meeting" and not re.search(
             r"\b(?:meeting|transcript|minutes|action\s+items|standup|attendees)\b", q_low
         ):
@@ -675,6 +833,8 @@ class CascadeRouter:
             return ExecutionMode.PLAN_DAG
         if _WORKSPACE_TOOL_RE.search(query):
             return ExecutionMode.REACT_LOOP
+        if agent in ("slm_code_interpreter", "direct_assistant", "slm_cli_agent", "slm_summarizer", "slm_translation", "slm_email") and is_small_fast_request(query, artifacts):
+            return ExecutionMode.FAST_DIRECT
         if agent in ("slm_text_to_sql", "slm_db_migration", "slm_code_interpreter", "slm_math", "slm_json_cleaner"):
             return ExecutionMode.EVALUATOR_OPTIMIZER
         if agent == "slm_data" and artifacts:

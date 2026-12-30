@@ -1044,9 +1044,12 @@ class TestVSCodeAndAntigravityPlugins(unittest.TestCase):
                 self.assertEqual(dl_data["ecosystem_total_with_mirrors"], expected_sum)
 
                 # Verify `/api/ide/diagnose-and-test` & `/api/ide/verify-sql` HTTP routes
+                from slm_harness.governance.http_security import get_or_create_server_api_token
+
+                auth_headers = {"Authorization": f"Bearer {get_or_create_server_api_token()}"}
                 mod_file = Path(tmpdir) / "service.py"
                 mod_file.write_text("def ping():\n    return 'pong'\n", encoding="utf-8")
-                r_diag = client.post("/api/ide/diagnose-and-test", json={"project_dir": tmpdir})
+                r_diag = client.post("/api/ide/diagnose-and-test", json={"project_dir": tmpdir}, headers=auth_headers)
                 self.assertEqual(r_diag.status_code, 200)
                 self.assertTrue(r_diag.json()["passed"])
 
@@ -1056,6 +1059,7 @@ class TestVSCodeAndAntigravityPlugins(unittest.TestCase):
                         "question_or_sql": "SELECT id, title FROM tasks WHERE done = 1",
                         "schema_or_db_path": "CREATE TABLE tasks (id INT, title TEXT, done INT);",
                     },
+                    headers=auth_headers,
                 )
                 self.assertEqual(r_sql.status_code, 200)
                 self.assertTrue(r_sql.json()["passed"])
@@ -1088,8 +1092,11 @@ class TestVSCodeAndAntigravityPlugins(unittest.TestCase):
                 self.assertTrue(ws_mgr.is_ephemeral_path(res_eph["project_dir"]))
                 diag_built = ide_diagnose_and_test_app(res_eph["project_dir"])
                 self.assertTrue(diag_built["passed"], diag_built["summary"])
-            # Ensure public model label never leaks third-party vendor strings
-            self.assertNotRegex(res_eph.get("model_label", ""), r"(?i)qwen|llama|whisper|minilm|mxbai")
+            # Ensure model_label exposes clean canonical model name (no raw -onnx/-gguf catalog ID)
+            lbl_eph = res_eph.get("model_label", "")
+            self.assertTrue(lbl_eph)
+            self.assertNotIn("-onnx", lbl_eph.lower())
+            self.assertNotIn("-gguf", lbl_eph.lower())
         finally:
             ws_mgr.cleanup_session(sess_id)
 

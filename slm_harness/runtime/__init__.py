@@ -279,6 +279,8 @@ class HarnessRuntime:
                 return _finalize(explicit_spec)
 
         effort = (reasoning_effort or self.config.default_reasoning_effort.value or "medium").lower().strip()
+        from .gguf_cpu import Llama as _LlamaBackend
+
         is_hosted_2vcpu = bool(os.environ.get("SPACE_ID") or self.config.profile.value == "lite" or topo.physical_cores <= 2)
         if is_hosted_2vcpu:
             if role in ("embeddings", "reranker", "stt"):
@@ -286,6 +288,15 @@ class HarnessRuntime:
                 if not self._is_model_on_disk(spec):
                     self._ensure_model_downloaded(spec, progress_callback=progress_callback)
                 return _finalize(spec)
+            if role == "sql":
+                sql_spec = MODEL_CATALOG["qwen2.5-text2sql-onnx"]
+                if self._is_model_on_disk(sql_spec):
+                    return _finalize(sql_spec)
+            # Prefer fast llama.cpp GGUF (`Qwen3.5-0.8B` Q8_0: ~40-75 tok/s, <300ms TTFT) over slow 3 tok/s ONNX on 2-vCPU hosts!
+            if _LlamaBackend is not None and self.config.preferred_backend != "onnx":
+                gguf_fast = MODEL_CATALOG["qwen3.5-0.8b-gguf"]
+                if self._is_model_on_disk(gguf_fast) or self._ensure_model_downloaded(gguf_fast, progress_callback=progress_callback):
+                    return _finalize(gguf_fast)
             fast_spec = MODEL_CATALOG["qwen2.5-coder-1.5b-onnx"]
             if self._is_model_on_disk(fast_spec) or self._ensure_model_downloaded(fast_spec, progress_callback=progress_callback):
                 return _finalize(fast_spec)
@@ -310,21 +321,35 @@ class HarnessRuntime:
         # 1b. Orchestrator Zero-Hang Guard: if ANY local generative CPU model is already installed on disk,
         # use it immediately rather than stalling a chat/coding turn trying to download multi-GB weights over HTTP!
         if role not in ("embeddings", "reranker", "stt", "vision"):
-            any_installed_order = [
-                "qwen3-8b-gguf",
-                "qwen3-4b-gguf",
-                "qwen2.5-coder-3b-onnx",
-                "qwen2.5-coder-1.5b-onnx",
-                *(["qwen2.5-text2sql-onnx"] if role == "sql" else []),
-                *(["qwen2.5-math-1.5b-onnx"] if role == "math" else []),
-                "qwen2.5-1.5b-onnx",
-                "qwen3.5-0.8b-gguf",
-                "qwen3.5-0.8b-onnx",
-                *[cid for cid, cs in MODEL_CATALOG.items() if cs.role == "custom_cpu"],
-            ]
+            if effort == "low" or role == "router":
+                any_installed_order = [
+                    "qwen3.5-0.8b-gguf",
+                    "qwen3-4b-gguf",
+                    "qwen2.5-coder-1.5b-onnx",
+                    "qwen2.5-coder-3b-onnx",
+                    "qwen3.5-0.8b-onnx",
+                    "qwen2.5-1.5b-onnx",
+                    "qwen3-8b-gguf",
+                    *[cid for cid, cs in MODEL_CATALOG.items() if cs.role == "custom_cpu"],
+                ]
+            else:
+                any_installed_order = [
+                    "qwen3-8b-gguf",
+                    "qwen3-4b-gguf",
+                    "qwen2.5-coder-3b-onnx",
+                    "qwen3.5-0.8b-gguf",
+                    "qwen2.5-coder-1.5b-onnx",
+                    *(["qwen2.5-text2sql-onnx"] if role == "sql" else []),
+                    *(["qwen2.5-math-1.5b-onnx"] if role == "math" else []),
+                    "qwen2.5-1.5b-onnx",
+                    "qwen3.5-0.8b-onnx",
+                    *[cid for cid, cs in MODEL_CATALOG.items() if cs.role == "custom_cpu"],
+                ]
             for inst_id in any_installed_order:
                 inst_spec = MODEL_CATALOG.get(inst_id)
                 if inst_spec and inst_spec.est_ram_mb <= ram_budget_mb and self._is_model_on_disk(inst_spec):
+                    if inst_spec.backend == "gguf" and _LlamaBackend is None:
+                        continue
                     return _finalize(inst_spec)
 
         # 2. Only when ZERO local models for this capability exist on disk, auto-download a fast CPU model fitting RAM

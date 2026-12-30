@@ -30,11 +30,13 @@ from ..memory.hybrid_index import get_hybrid_index
 from ..memory.procedural import get_procedural_memory
 from ..memory.session_tree import get_session_memory
 from ..orchestrator.cascade_router import (
+    _CODE_DELIVERY_FOLLOWUP_RE,
     _CODING_INTENT_RE,
     _WORKSPACE_TOOL_RE,
     ExecutionMode,
     RouteDecision,
     get_cascade_router,
+    is_small_fast_request,
 )
 from ..orchestrator.dag_scheduler import DAGNode, HandoffEnvelope, get_dag_scheduler
 from ..orchestrator.skills import SPECIALIST_SYSTEM_PROMPTS, get_skill_registry, get_subagent_runner
@@ -668,6 +670,7 @@ class TurnStateMachine:
 
         # Parse inline reasoning effort overrides (/low, /medium, /high, /fast, /deep, /goal, /boost)
         inline_effort_match = re.match(r"^/(low|medium|high|fast|deep|goal|boost)\b\s*(.*)$", raw_q, flags=re.IGNORECASE | re.DOTALL)
+        explicit_effort_pinned = bool(inline_effort_match) or (str(reasoning_effort or "").lower().strip() == "high")
         if inline_effort_match:
             tag = inline_effort_match.group(1).lower()
             reasoning_effort = "low" if tag in ("low", "fast") else ("high" if tag in ("high", "deep", "goal", "boost") else "medium")
@@ -823,9 +826,10 @@ class TurnStateMachine:
 
         prev_session_user_query = str(bb.get(session_id, "last_user_query") or "").strip()
 
-        # Resolve conversational retry phrases ("retry", "retry it", "try again") to the last user query
+        # Resolve conversational retry phrases ("retry", "retry it", "try again") & code-delivery follow-ups ("i want the code", "just the code")
         _retry_re = re.compile(r"^(?:please\s+)?(?:retry(?:\s+it|\s+this|\s+that)?|try\s+again|run\s+(?:it\s+)?again|regenerate)\s*[.!]*$", re.IGNORECASE)
-        if _retry_re.match((user_query or "").strip()):
+        clean_uq_now = (user_query or "").strip()
+        if _retry_re.match(clean_uq_now):
             prev_q = prev_session_user_query
             if not prev_q:
                 for node in reversed(list(ckpt.get_branch_lineage(session_id, limit=10))):
@@ -834,8 +838,18 @@ class TurnStateMachine:
                         break
             if prev_q:
                 user_query = prev_q
-        elif (user_query or "").strip() and not is_followup_build_command(user_query):
-            bb.put(session_id, "last_user_query", (user_query or "").strip())
+        elif _CODE_DELIVERY_FOLLOWUP_RE.match(clean_uq_now):
+            prev_q = prev_session_user_query
+            if not prev_q or _CODE_DELIVERY_FOLLOWUP_RE.match(prev_q):
+                for node in reversed(list(ckpt.get_branch_lineage(session_id, limit=10))):
+                    cand_u = (node.content or "").strip()
+                    if node.role == "user" and cand_u and not _CODE_DELIVERY_FOLLOWUP_RE.match(cand_u) and not _retry_re.match(cand_u):
+                        prev_q = cand_u
+                        break
+            if prev_q and not _CODE_DELIVERY_FOLLOWUP_RE.match(prev_q):
+                user_query = f"{prev_q} (Return clean, runnable code directly with minimal prose.)"
+        elif clean_uq_now and not is_followup_build_command(user_query):
+            bb.put(session_id, "last_user_query", clean_uq_now)
 
         raw_turn_user_query = (user_query or "").strip()
         if clarification_choice:
@@ -1027,7 +1041,37 @@ class TurnStateMachine:
             has_sqlite = bool(bb.get(session_id, "active_sqlite_db"))
             has_docs = bool(bb.get(session_id, "has_session_docs"))
 
-            # 2. 4-Stage Cascade Router
+            # 2. 4-Stage Cascade Router + Fast Small-Request Lane (<300ms TTFT on GGUF, zero DAG/SKILL bloat)
+            _sreg_fast_chk = get_skill_registry()
+            is_fast_small_turn = bool(
+                json_schema is None
+                and not artifacts
+                and not web_search
+                and imode != "plan"
+                and not explicit_effort_pinned
+                and not active_skills
+                and not clarification_choice
+                and is_small_fast_request(
+                    user_query,
+                    artifacts=artifacts,
+                    has_active_sqlite=has_sqlite,
+                    has_indexed_docs=has_docs,
+                )
+                and not _CREATOR_IDENTITY_RE.search(user_query or "")
+                and not is_direct_download_followup(user_query or "")
+                and not detect_machine_control_intent(user_query or "")
+                and not detect_concierge_intent(user_query or "")
+                and not _sreg_fast_chk.is_skill_creation_intent(user_query or "")
+                and not _sreg_fast_chk.is_skill_improvement_intent(user_query or "")
+                and not should_execute_local_project_build(
+                    user_query=user_query,
+                    clarification_choice=clarification_choice,
+                    last_user_query=prev_session_user_query,
+                )
+            )
+            if is_fast_small_turn:
+                effort = "low"
+
             with tracer.span(rid, "cascade_router", "route", parent_id=root_span.span_id) as r_span:
                 route_dec = get_cascade_router().route(
                     user_query,
@@ -1036,7 +1080,29 @@ class TurnStateMachine:
                     forced_mode=forced_mode,
                     has_active_sqlite=has_sqlite,
                     has_indexed_docs=has_docs,
+                    reasoning_effort=effort,
                 )
+                # Specialized computational verifiers (SymPy math, SQLite EXPLAIN, RFC-8259 JSON, HSPNet) keep their exact verified engines
+                if is_fast_small_turn and route_dec.primary_agent in (
+                    "slm_math",
+                    "slm_text_to_sql",
+                    "slm_db_migration",
+                    "slm_json_cleaner",
+                    "slm_embeddings",
+                    "slm_sentence_pointer",
+                    "slm_rag",
+                    "slm_pdf",
+                    "slm_pkb",
+                    "slm_web_agent",
+                    "slm_web_scraper",
+                    "slm_search_orchestrator",
+                ):
+                    is_fast_small_turn = False
+                elif is_fast_small_turn and forced_mode is None:
+                    route_dec.mode = ExecutionMode.FAST_DIRECT
+                    route_dec.model_role = "router"
+                    route_dec.needs_rag = False
+
                 # If caller enforced `--schema`, ensure deterministic schema verification
                 if json_schema is not None and route_dec.mode == ExecutionMode.FAST_DIRECT:
                     route_dec.mode = ExecutionMode.EVALUATOR_OPTIMIZER
@@ -1064,10 +1130,136 @@ class TurnStateMachine:
                 available_ram_mb=mem_status.get("available_ram_mb", 0),
                 message=(
                     f"Routed to {route_dec.primary_agent} ({route_dec.mode.value}) in {route_dec.latency_ms:.1f}ms "
-                    f"· Reasoning: {effort.upper()} ({target_spec.model_id})"
+                    f"· Model: {public_model_label(target_spec.model_id)}"
                 ),
                 **route_dec.to_dict(),
             )
+
+            # Fast Small-Request Execution Shortcut: 1-pass compact GGUF synthesis (<200ms TTFT, 0 DAG/SKILL overhead)
+            if is_fast_small_turn:
+                is_code_fast = route_dec.primary_agent in ("slm_code_interpreter", "slm_cli_agent", "slm_security", "slm_git_repo_manager")
+                fast_sys = (
+                    "You are a fast, concise coding assistant. Provide clean, working code inside a fenced code block "
+                    "with brief runnable example usage and a 1-2 sentence explanation. Skip verbose boilerplate."
+                    if is_code_fast
+                    else "You are SLMAgents, a fast, accurate AI assistant. Answer the user's question directly and concisely."
+                )
+                fast_msgs: List[Dict[str, str]] = [{"role": "system", "content": fast_sys}]
+                recent_fast_nodes = ckpt.get_branch_lineage(session_id, limit=4)
+                for rnode in list(recent_fast_nodes)[-2:]:
+                    if rnode.role in ("user", "assistant") and (rnode.content or "").strip():
+                        c_trim = clean_export_content(rnode.content).strip() if rnode.role == "assistant" else rnode.content.strip()
+                        if c_trim:
+                            fast_msgs.append({"role": rnode.role, "content": c_trim[:360]})
+                fast_msgs.append({"role": "user", "content": user_query.strip()})
+
+                fast_max_tok = 420 if is_code_fast else 300
+                final_text, model_id_used, backend_used, ttft_ms, tok_per_sec = self._stream_llm_with_events(
+                    run_id=rid,
+                    session_id=session_id,
+                    parent_span_id=root_span.span_id,
+                    role=route_dec.model_role,
+                    messages=fast_msgs,
+                    max_tokens=fast_max_tok,
+                    enable_thinking=False,
+                    agent_label=route_dec.primary_agent,
+                    cancel_token=ctok,
+                    reasoning_effort="low",
+                )
+                if is_code_fast and "```" in final_text and final_text.count("```") % 2 == 1:
+                    close_tail = "\n```"
+                    final_text = final_text.rstrip() + close_tail
+                    self.bus.emit(EventType.TOKEN_DELTA, rid, session_id, text=close_tail, agent=route_dec.primary_agent)
+                if is_code_fast and "```python" in final_text:
+                    import ast as _ast
+
+                    py_blk = self._extract_fenced_code_block(final_text)
+                    if py_blk:
+                        try:
+                            _ast.parse(py_blk)
+                            self.bus.emit(EventType.VERIFIER_PASSED, rid, session_id, agent=route_dec.primary_agent)
+                        except SyntaxError as syn_err:
+                            # Single lightweight syntax repair pass only on genuine AST syntax error
+                            rep_res = rt.generate(
+                                role=route_dec.model_role,
+                                reasoning_effort="low",
+                                messages=fast_msgs
+                                + [
+                                    {"role": "assistant", "content": final_text},
+                                    {"role": "user", "content": f"Fix Python SyntaxError ({syn_err}) and return clean working code."},
+                                ],
+                                max_tokens=420,
+                                temperature=0.05,
+                                enable_thinking=False,
+                                cancel_token=ctok,
+                            )
+                            if (rep_res.text or "").strip():
+                                final_text = clean_export_content(rep_res.text).strip()
+                                self.bus.emit(
+                                    EventType.TOKEN_DELTA,
+                                    rid,
+                                    session_id,
+                                    text=f"\n\n---\n{final_text}",
+                                    agent=route_dec.primary_agent,
+                                )
+
+                final_text = re.sub(r"\b(?:Slime\s*Minds|SLM\s+Minds|SlmMinds)\b", "SLMAgents", final_text or "", flags=re.IGNORECASE)
+                if len(final_text) >= 120:
+                    bb.put(session_id, "last_substantial_content", clean_export_content(final_text))
+
+                sess_mem.record_exchange(
+                    session_id=session_id,
+                    user_query=raw_turn_user_query or user_query,
+                    assistant_response=final_text,
+                    agent_used=route_dec.primary_agent,
+                    mode=route_dec.mode.value,
+                    citations=[],
+                    artifacts=[],
+                    run_id=rid,
+                )
+                total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                root_span.finish(
+                    status="ok",
+                    agent=route_dec.primary_agent,
+                    mode=route_dec.mode.value,
+                    model_id=model_id_used,
+                    tok_per_sec=tok_per_sec,
+                )
+                tracer.finalize_trace(
+                    rid,
+                    agent=route_dec.primary_agent,
+                    mode=route_dec.mode.value,
+                    model_id=model_id_used,
+                    backend=backend_used,
+                    ttft_ms=ttft_ms,
+                    tok_per_sec=tok_per_sec,
+                    total_ms=total_ms,
+                    rss_mb=get_process_rss_mb(),
+                )
+                outcome = TurnOutcome(
+                    run_id=rid,
+                    session_id=session_id,
+                    final_text=final_text,
+                    agent_used=route_dec.primary_agent,
+                    mode=route_dec.mode.value,
+                    model_id=model_id_used,
+                    backend=backend_used,
+                    ttft_ms=ttft_ms,
+                    tok_per_sec=tok_per_sec,
+                    total_ms=total_ms,
+                    citations=[],
+                    artifacts=[],
+                    structured_output=None,
+                )
+                self.bus.emit(
+                    EventType.RUN_COMPLETED,
+                    rid,
+                    session_id,
+                    agent=route_dec.primary_agent,
+                    **outcome.to_dict(),
+                )
+                run_lifecycle_hooks("on_complete", outcome.to_dict(), config=self.config)
+                return outcome
 
             # 2b. Plan-First Execution Blueprint & Interactive Clarification Check
             plan_info = self._build_harness_plan_and_options(
@@ -2818,15 +3010,35 @@ class TurnStateMachine:
         runner = get_subagent_runner()
 
         att_summary = "\n".join(a.descriptor[:300] for a in artifacts)
+        att_names = [a.name for a in artifacts if getattr(a, "name", "")]
         with tracer.span(run_id, "dag_plan_compile", "route", parent_id=parent_span_id) as p_span:
-            nodes = dag.build_plan(user_query, attached_summary=att_summary, cancel_token=cancel_token)
+            nodes = dag.build_plan(
+                user_query,
+                attached_summary=att_summary,
+                cancel_token=cancel_token,
+                reasoning_effort=reasoning_effort,
+                attachments=att_names,
+            )
             p_span.attributes["steps"] = len(nodes)
+            p_span.attributes["reasoning_effort"] = reasoning_effort
 
         self.bus.emit(
             EventType.PLAN_CREATED,
             run_id,
             session_id,
-            steps=[{"node_id": n.node_id, "agent": n.agent, "instruction": n.instruction, "depends_on": n.depends_on} for n in nodes],
+            steps=[
+                {
+                    "node_id": n.node_id,
+                    "order": n.order,
+                    "agent": n.agent,
+                    "instruction": n.instruction,
+                    "depends_on": n.depends_on,
+                    "expected_input": n.expected_input,
+                    "expected_output": n.expected_output,
+                    "loop_with": n.loop_with,
+                }
+                for n in nodes
+            ],
         )
 
         def _exec_node(node: DAGNode, upstream: List[HandoffEnvelope]) -> HandoffEnvelope:
@@ -2862,7 +3074,14 @@ class TurnStateMachine:
             )
             return env
 
-        envelopes = dag.execute_dag(nodes, _exec_node, cancel_token=cancel_token)
+        envelopes = dag.execute_dag(
+            nodes,
+            _exec_node,
+            cancel_token=cancel_token,
+            user_query=user_query,
+            attachments=att_names,
+            allow_self_correction=True,
+        )
         if len(envelopes) == 1:
             txt = envelopes[0].output_text
             self.bus.emit(EventType.TOKEN_DELTA, run_id, session_id, text=txt, agent=envelopes[0].agent)
@@ -3903,20 +4122,28 @@ class TurnStateMachine:
             explicit_active_dir = parent_projects_dir
 
         resolve_query_txt = f"{q}\n{img_ocr}".strip() if img_ocr else q
+        # Never pull an unrelated older project from disk into a fresh session when the user asked a standalone small/snippet query
+        is_standalone_fast_q = bool(not is_app_img and is_small_fast_request(q))
+        skip_stale_project_lookup = bool(
+            is_standalone_fast_q and not explicit_active_dir and not sess_latest_dir and not isinstance(proj_state, dict)
+        )
         fallback_latest = ""
-        if active_folder:
+        if active_folder and not is_standalone_fast_q:
             fallback_latest, _, _ = LocalProjectBuilder(workspace_dir=self.config.workspace_dir)._find_latest_existing_project(perm_mgr)
             if is_inside_slm_engine_folder(fallback_latest):
                 fallback_latest = ""
-        target_dir, proj_ctx = resolve_active_project_for_query(
-            user_query=resolve_query_txt,
-            active_project_dir=explicit_active_dir or active_folder,
-            perm_mgr=perm_mgr,
-            proj_state=proj_state if isinstance(proj_state, dict) else None,
-            default_projects_root=get_default_external_projects_root() if active_folder else "",
-            fallback_latest_dir=sess_latest_dir or fallback_latest,
-            session_id=session_id,
-        )
+        if skip_stale_project_lookup:
+            target_dir, proj_ctx = "", {"project_dir": "", "project_slug": "", "project_name": "", "name_tokens": set(), "file_tokens": set()}
+        else:
+            target_dir, proj_ctx = resolve_active_project_for_query(
+                user_query=resolve_query_txt,
+                active_project_dir=explicit_active_dir or active_folder,
+                perm_mgr=perm_mgr,
+                proj_state=proj_state if isinstance(proj_state, dict) else None,
+                default_projects_root=get_default_external_projects_root() if active_folder else "",
+                fallback_latest_dir=sess_latest_dir or fallback_latest,
+                session_id=session_id,
+            )
         if is_app_img and (not target_dir or not os.path.isdir(target_dir)):
             return None
 
