@@ -837,6 +837,7 @@
           <button type="button" id="canvas-pin-preview-btn" onclick="toggleCanvasAlwaysPreview()" title="Keep Live Preview always visible in Canvas" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; border-radius: 6px; padding: 4px 8px; font-size: 0.7rem; font-weight: 600; cursor: pointer;">📌 Live Preview</button>
           <button type="button" onclick="runCanvasVerifySuite()" title="Verify &amp; Run All Tests" style="background: #ecfdf5; color: #059669; border: 1px solid #a7f3d0; border-radius: 6px; padding: 4px 8px; font-size: 0.7rem; font-weight: 600; cursor: pointer;">Verify</button>
           <button type="button" id="canvas-btn-undo-edit" onclick="triggerCanvasUndoLastEdit()" title="Atomically Revert Last Modification (ShadowVFS)" style="background: #fffbeb; color: #b45309; border: 1px solid #fde68a; border-radius: 6px; padding: 4px 8px; font-size: 0.7rem; font-weight: 600; cursor: pointer;">&#8617; Undo</button>
+          <button type="button" id="canvas-btn-redo-edit" onclick="triggerCanvasRedoLastEdit()" title="Re-Apply Last Undone Modification (ShadowVFS)" style="background: #f8fafc; color: #334155; border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 8px; font-size: 0.7rem; font-weight: 600; cursor: pointer;">&#8618; Redo</button>
           <button type="button" onclick="reloadAgenticCanvasPreview()" title="Reload Preview" style="background: #f8fafc; color: #475569; border: 1px solid #e2e8f0; border-radius: 6px; padding: 4px 8px; font-size: 0.74rem; cursor: pointer;">&#8635;</button>
           <button type="button" onclick="toggleAgenticCanvasExpand(this)" title="Expand / Restore Width" style="background: #f8fafc; color: #475569; border: 1px solid #e2e8f0; border-radius: 6px; padding: 4px 8px; font-size: 0.74rem; cursor: pointer;">&#10530;</button>
           <a id="canvas-external-link" href="#" target="_blank" rel="noopener noreferrer" title="Open in New Tab" style="background: #f8fafc; color: #0f172a; border: 1px solid #e2e8f0; border-radius: 6px; padding: 4px 8px; font-size: 0.74rem; text-decoration: none; font-weight: 600;">&#8599;</a>
@@ -2202,6 +2203,48 @@
         if (undoBtn) {
           undoBtn.disabled = false;
           undoBtn.innerHTML = '&#8617; Undo';
+        }
+      }
+    };
+
+    window.triggerCanvasRedoLastEdit = async function () {
+      var folderPath = window._canvasState.projectDir || '';
+      var projectSlug = window._canvasState.projectSlug || '';
+      var redoBtn = document.getElementById('canvas-btn-redo-edit');
+      var outEl = document.getElementById('canvas-terminal-output');
+      if (!folderPath && !projectSlug) return null;
+      if (redoBtn) {
+        redoBtn.disabled = true;
+        redoBtn.textContent = 'Redoing...';
+      }
+      try {
+        var res = await fetch('/api/projects/builder/redo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            folder_path: folderPath,
+            project_slug: projectSlug,
+            session_id: (typeof currentSessionId !== 'undefined' && currentSessionId) ? currentSessionId : 'default'
+          })
+        });
+        var data = await res.json();
+        if (data && data.status === 'ok') {
+          var reapplied = Array.isArray(data.reapplied_files) ? data.reapplied_files : [];
+          if (outEl) {
+            outEl.textContent += '\n\n$ ShadowVFS Redo -> ' + (reapplied.length ? ('Re-applied ' + reapplied.join(', ')) : 'Nothing on redo stack for this project.');
+            outEl.scrollTop = outEl.scrollHeight;
+          }
+          renderCanvasChangeStatusBar(data);
+          reloadAgenticCanvasPreview();
+        }
+        return data;
+      } catch (e) {
+        if (outEl) outEl.textContent += '\n$ Redo error: ' + String(e);
+        return null;
+      } finally {
+        if (redoBtn) {
+          redoBtn.disabled = false;
+          redoBtn.innerHTML = '&#8618; Redo';
         }
       }
     };

@@ -106,10 +106,34 @@ class ShadowSnapshotVFS:
         with open(lp, "w", encoding="utf-8") as f:
             json.dump(entries, f, indent=2)
 
-    def record_before_write(self, session_id: str, run_id: str, target_path: str) -> None:
+    def _redo_ledger_path(self, session_id: str) -> str:
+        sdir = os.path.join(self.root, session_id)
+        os.makedirs(sdir, exist_ok=True)
+        return os.path.join(sdir, "redo_ledger.json")
+
+    def _load_redo_ledger(self, session_id: str) -> List[Dict[str, Any]]:
+        lp = self._redo_ledger_path(session_id)
+        if not os.path.isfile(lp):
+            return []
+        try:
+            with open(lp, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save_redo_ledger(self, session_id: str, entries: List[Dict[str, Any]]) -> None:
+        lp = self._redo_ledger_path(session_id)
+        with open(lp, "w", encoding="utf-8") as f:
+            json.dump(entries, f, indent=2)
+
+    def record_before_write(self, session_id: str, run_id: str, target_path: str, clear_redo: bool = True) -> None:
         abspath = os.path.abspath(target_path)
         with self._lock:
             ledger = self._load_ledger(session_id)
+            if clear_redo and not any(item.get("run_id") == run_id for item in ledger):
+                # New forward mutation invalidates older redo stack for this session
+                self._save_redo_ledger(session_id, [])
             # Only snapshot the FIRST state of `abspath` within the same `run_id`
             for item in ledger:
                 if item.get("run_id") == run_id and item.get("target_path") == abspath:
@@ -135,7 +159,7 @@ class ShadowSnapshotVFS:
             self._save_ledger(session_id, ledger)
 
     def undo_run(self, session_id: str, run_id: Optional[str] = None) -> List[str]:
-        """Restores files modified in `run_id` (or the latest run in `session_id`)."""
+        """Restores files modified in `run_id` (or the latest run in `session_id`) and pushes onto redo stack."""
         restored: List[str] = []
         with self._lock:
             ledger = self._load_ledger(session_id)
@@ -144,9 +168,30 @@ class ShadowSnapshotVFS:
             target_run = run_id or ledger[-1]["run_id"]
             to_revert = [e for e in ledger if e["run_id"] == target_run]
             remaining = [e for e in ledger if e["run_id"] != target_run]
+            redo_entries = self._load_redo_ledger(session_id)
 
             for entry in reversed(to_revert):
                 tpath = entry["target_path"]
+                # Capture current post-edit state so `/redo` can re-apply it losslessly!
+                after_existed = os.path.isfile(tpath)
+                after_backup: Optional[str] = None
+                if after_existed:
+                    rdir = os.path.join(self.root, session_id, f"redo_{target_run}")
+                    os.makedirs(rdir, exist_ok=True)
+                    after_backup = os.path.join(rdir, f"{uuid.uuid4().hex[:10]}_{os.path.basename(tpath)}")
+                    shutil.copy2(tpath, after_backup)
+                redo_entries.append(
+                    {
+                        "run_id": target_run,
+                        "target_path": tpath,
+                        "before_existed": bool(entry.get("existed")),
+                        "before_backup": entry.get("backup_file"),
+                        "after_existed": after_existed,
+                        "after_backup": after_backup,
+                        "timestamp": time.time(),
+                    }
+                )
+
                 if entry["existed"] and entry.get("backup_file") and os.path.isfile(entry["backup_file"]):
                     os.makedirs(os.path.dirname(tpath), exist_ok=True)
                     shutil.copy2(entry["backup_file"], tpath)
@@ -159,7 +204,97 @@ class ShadowSnapshotVFS:
                         pass
 
             self._save_ledger(session_id, remaining)
+            self._save_redo_ledger(session_id, redo_entries)
         return restored
+
+    def redo_run(self, session_id: str, run_id: Optional[str] = None) -> List[str]:
+        """Re-applies the most recently undone run in `session_id` and restores it onto the undo ledger."""
+        reapplied: List[str] = []
+        with self._lock:
+            redo_ledger = self._load_redo_ledger(session_id)
+            if not redo_ledger:
+                return []
+            target_run = run_id or redo_ledger[-1]["run_id"]
+            to_reapply = [e for e in redo_ledger if e["run_id"] == target_run]
+            remaining_redo = [e for e in redo_ledger if e["run_id"] != target_run]
+            undo_ledger = self._load_ledger(session_id)
+
+            for entry in reversed(to_reapply):
+                tpath = entry["target_path"]
+                undo_ledger.append(
+                    {
+                        "run_id": target_run,
+                        "target_path": tpath,
+                        "existed": bool(entry.get("before_existed")),
+                        "backup_file": entry.get("before_backup"),
+                        "timestamp": time.time(),
+                    }
+                )
+                if entry.get("after_existed") and entry.get("after_backup") and os.path.isfile(entry["after_backup"]):
+                    os.makedirs(os.path.dirname(tpath), exist_ok=True)
+                    shutil.copy2(entry["after_backup"], tpath)
+                    reapplied.append(f"reapplied:{tpath}")
+                elif not entry.get("after_existed") and os.path.isfile(tpath):
+                    try:
+                        os.remove(tpath)
+                        reapplied.append(f"redeleted:{tpath}")
+                    except OSError:
+                        pass
+
+            self._save_ledger(session_id, undo_ledger)
+            self._save_redo_ledger(session_id, remaining_redo)
+        return reapplied
+
+    def redo_last_for_directory(self, project_dir: str, session_id: Optional[str] = None) -> List[str]:
+        """Atomically re-applies the most recently undone snapshot run inside `project_dir`."""
+        if not project_dir:
+            return []
+        real_proj = os.path.realpath(os.path.abspath(project_dir))
+        prefix = real_proj + os.sep
+
+        def _in_proj(p: str) -> bool:
+            try:
+                rp = os.path.realpath(os.path.abspath(p))
+                return rp == real_proj or rp.startswith(prefix)
+            except Exception:
+                return False
+
+        if session_id:
+            with self._lock:
+                rled = self._load_redo_ledger(session_id)
+                hits = [e for e in rled if _in_proj(str(e.get("target_path") or ""))]
+            if hits:
+                return self.redo_run(session_id, run_id=str(hits[-1]["run_id"]))
+
+        best_ts = -1.0
+        best_sid = ""
+        best_rid = ""
+        try:
+            for entry in os.scandir(self.root):
+                if not entry.is_dir():
+                    continue
+                rp = os.path.join(entry.path, "redo_ledger.json")
+                if not os.path.isfile(rp):
+                    continue
+                try:
+                    with open(rp, "r", encoding="utf-8") as fh:
+                        rled = json.load(fh)
+                except Exception:
+                    continue
+                if not isinstance(rled, list):
+                    continue
+                for rec in rled:
+                    if isinstance(rec, dict) and _in_proj(str(rec.get("target_path") or "")):
+                        ts = float(rec.get("timestamp") or 0.0)
+                        if ts > best_ts:
+                            best_ts = ts
+                            best_sid = entry.name
+                            best_rid = str(rec.get("run_id") or "")
+        except OSError:
+            pass
+        if best_sid and best_rid:
+            return self.redo_run(best_sid, run_id=best_rid)
+        return []
 
     def undo_last_for_directory(self, project_dir: str, session_id: Optional[str] = None) -> List[str]:
         """
@@ -502,6 +637,124 @@ class CheckpointStore:
             "rewound_nodes": len(dropped),
             "restored_files": restored_files,
             "new_head": new_head,
+        }
+
+    def undo_turn_and_files(
+        self,
+        session_id: str,
+        vfs: Optional[ShadowSnapshotVFS] = None,
+        project_dir: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Synchronized `/undo`: reverts the latest turn's file mutations AND pops the last
+        user-assistant turn pair onto a session redo stack so `/redo` restores both files & conversation!
+        """
+        eff_vfs = vfs or get_shadow_vfs()
+        lineage = self.get_branch_lineage(session_id, limit=200)
+        restored_files: List[str] = []
+
+        if lineage:
+            # Pop trailing assistant (+ preceding user) node
+            drop_cnt = 2 if len(lineage) >= 2 and lineage[-1].role == "assistant" and lineage[-2].role == "user" else 1
+            dropped = lineage[-drop_cnt:]
+            remaining = lineage[:-drop_cnt]
+            old_head = lineage[-1].turn_id
+            new_head = remaining[-1].turn_id if remaining else None
+
+            seen_runs = set()
+            for node in reversed(dropped):
+                if node.run_id and node.run_id not in seen_runs:
+                    seen_runs.add(node.run_id)
+                    restored_files.extend(eff_vfs.undo_run(session_id, node.run_id))
+            if not restored_files:
+                restored_files = (
+                    eff_vfs.undo_last_for_directory(project_dir, session_id=session_id)
+                    if project_dir
+                    else eff_vfs.undo_run(session_id)
+                )
+
+            # Save head pointer onto per-session turn redo stack
+            redo_heads_file = os.path.join(eff_vfs.root, session_id, "redo_heads.json")
+            os.makedirs(os.path.dirname(redo_heads_file), exist_ok=True)
+            heads_stack: List[Dict[str, Any]] = []
+            if os.path.isfile(redo_heads_file):
+                try:
+                    with open(redo_heads_file, "r", encoding="utf-8") as rf:
+                        heads_stack = json.load(rf) or []
+                except Exception:
+                    heads_stack = []
+            heads_stack.append(
+                {
+                    "prev_head": new_head,
+                    "restored_head": old_head,
+                    "last_user_prompt": next((n.content for n in dropped if n.role == "user"), ""),
+                }
+            )
+            with open(redo_heads_file, "w", encoding="utf-8") as wf:
+                json.dump(heads_stack, wf, indent=2)
+
+            sess = self.ensure_session(session_id)
+            branch = sess["active_branch"]
+            now = time.time()
+            with self._lock, self._connect() as conn:
+                conn.execute("UPDATE sessions SET head_turn_id = ?, updated_at = ? WHERE session_id = ?", (new_head, now, session_id))
+                conn.execute("UPDATE branches SET head_turn_id = ? WHERE session_id = ? AND branch_name = ?", (new_head, session_id, branch))
+            return {
+                "ok": True,
+                "rewound_turns": len(dropped),
+                "restored_files": restored_files,
+                "new_head": new_head,
+                "last_user_prompt": heads_stack[-1]["last_user_prompt"],
+            }
+
+        restored_files = (
+            eff_vfs.undo_last_for_directory(project_dir, session_id=session_id)
+            if project_dir
+            else eff_vfs.undo_run(session_id)
+        )
+        return {"ok": True, "rewound_turns": 0, "restored_files": restored_files, "new_head": None, "last_user_prompt": ""}
+
+    def redo_turn_and_files(
+        self,
+        session_id: str,
+        vfs: Optional[ShadowSnapshotVFS] = None,
+        project_dir: str = "",
+    ) -> Dict[str, Any]:
+        """Synchronized `/redo`: re-applies undone file edits AND restores conversation head."""
+        eff_vfs = vfs or get_shadow_vfs()
+        reapplied_files = (
+            eff_vfs.redo_last_for_directory(project_dir, session_id=session_id)
+            if project_dir
+            else eff_vfs.redo_run(session_id)
+        )
+        if not reapplied_files and project_dir:
+            reapplied_files = eff_vfs.redo_run(session_id)
+
+        redo_heads_file = os.path.join(eff_vfs.root, session_id, "redo_heads.json")
+        restored_head = None
+        if os.path.isfile(redo_heads_file):
+            try:
+                with open(redo_heads_file, "r", encoding="utf-8") as rf:
+                    heads_stack = json.load(rf) or []
+            except Exception:
+                heads_stack = []
+            if heads_stack:
+                top = heads_stack.pop()
+                restored_head = top.get("restored_head")
+                with open(redo_heads_file, "w", encoding="utf-8") as wf:
+                    json.dump(heads_stack, wf, indent=2)
+                if restored_head:
+                    sess = self.ensure_session(session_id)
+                    branch = sess["active_branch"]
+                    now = time.time()
+                    with self._lock, self._connect() as conn:
+                        conn.execute("UPDATE sessions SET head_turn_id = ?, updated_at = ? WHERE session_id = ?", (restored_head, now, session_id))
+                        conn.execute("UPDATE branches SET head_turn_id = ? WHERE session_id = ? AND branch_name = ?", (restored_head, session_id, branch))
+
+        return {
+            "ok": True,
+            "reapplied_files": reapplied_files,
+            "restored_head": restored_head,
         }
 
     def set_compacted_summary(self, session_id: str, summary_text: str, keep_recent_nodes: int = 4) -> None:

@@ -437,6 +437,14 @@ def ide_generate_unit_tests(
         tests_dir = parent_dir if stem.startswith("test_") else os.path.join(parent_dir, "tests")
         test_file_path = os.path.join(tests_dir, f"test_{stem}.py")
 
+        # Resolve dotted package import path if `abs_file` lives inside a Python package (`__init__.py` chain)
+        pkg_parts = [stem]
+        pkg_root_dir = parent_dir
+        while os.path.isfile(os.path.join(pkg_root_dir, "__init__.py")):
+            pkg_parts.insert(0, os.path.basename(pkg_root_dir))
+            pkg_root_dir = os.path.dirname(pkg_root_dir)
+        dotted_import = ".".join(pkg_parts)
+
         # Try local SLM synthesis first when offline_only is False and models are available; fall back to AST-verified suite
         cfg = get_config()
         if not cfg.offline_only and not os.environ.get("SLM_OFFLINE"):
@@ -445,7 +453,7 @@ def ide_generate_unit_tests(
 
                 rt = get_runtime()
                 prompt = (
-                    f"Write a standalone Python `unittest` file testing `{base_name}` (`import {stem}`).\n"
+                    f"Write a standalone Python `unittest` file testing `{base_name}` (`import {dotted_import} as target_mod`).\n"
                     f"Source of `{base_name}`:\n```python\n{src_code[:2400]}\n```\n"
                     "Output ONLY valid Python code inside ```python ... ```."
                 )
@@ -467,7 +475,7 @@ def ide_generate_unit_tests(
                 test_code = ""
 
         if not test_code:
-            test_code = _build_deterministic_python_unittest(stem, stem, src_code)
+            test_code = _build_deterministic_python_unittest(stem, dotted_import, src_code)
     else:
         test_file_path = os.path.join(parent_dir, f"{stem}.test.js")
         test_code = _build_deterministic_js_test(base_name, src_code)
@@ -490,20 +498,13 @@ def ide_generate_unit_tests(
         try:
             if ext == ".py":
                 env = dict(os.environ)
-                env["PYTHONPATH"] = f"{parent_dir}{os.pathsep}{env.get('PYTHONPATH', '')}".rstrip(os.pathsep)
+                py_paths = [pkg_root_dir, parent_dir] if pkg_root_dir != parent_dir else [parent_dir]
+                if env.get("PYTHONPATH"):
+                    py_paths.append(env["PYTHONPATH"])
+                env["PYTHONPATH"] = os.pathsep.join(py_paths)
                 proc = subprocess.run(
-                    [
-                        sys.executable,
-                        "-m",
-                        "unittest",
-                        "discover",
-                        "-s",
-                        os.path.dirname(exec_path),
-                        "-p",
-                        os.path.basename(exec_path),
-                        "-v",
-                    ],
-                    cwd=parent_dir,
+                    [sys.executable, exec_path, "-v"],
+                    cwd=pkg_root_dir,
                     env=env,
                     capture_output=True,
                     text=True,
@@ -521,24 +522,14 @@ def ide_generate_unit_tests(
             passed = proc.returncode == 0
             # If SLM-generated test failed on first pass for Python, auto-fallback to verified AST contract test
             if not passed and ext == ".py":
-                fallback_code = _build_deterministic_python_unittest(stem, stem, src_code)
+                fallback_code = _build_deterministic_python_unittest(stem, dotted_import, src_code)
                 if fallback_code != test_code:
                     test_code = fallback_code
                     with open(exec_path, "w", encoding="utf-8") as tf:
                         tf.write(test_code)
                     proc2 = subprocess.run(
-                        [
-                            sys.executable,
-                            "-m",
-                            "unittest",
-                            "discover",
-                            "-s",
-                            os.path.dirname(exec_path),
-                            "-p",
-                            os.path.basename(exec_path),
-                            "-v",
-                        ],
-                        cwd=parent_dir,
+                        [sys.executable, exec_path, "-v"],
+                        cwd=pkg_root_dir,
                         env=env,
                         capture_output=True,
                         text=True,
@@ -2735,6 +2726,118 @@ def ide_chat_turn(
             "diagnostics": [],
         }
 
+    # 4b-coding. SLMAgents Slash Commands (`/init`, `/review`, `/undo`, `/redo`, `/todos`, `/share`) & Custom `.slm/commands/*.md`
+    if low.startswith(("/init", "/review", "/undo", "/redo", "/todos", "/share")):
+        from ..coding.project_rules import build_workspace_review_report, init_project_agents_md
+        from ..kernel.checkpoints import get_checkpoint_store, get_shadow_vfs
+
+        oc_parts = msg.split(maxsplit=1)
+        oc_cmd = oc_parts[0].lower()
+        oc_arg = oc_parts[1].strip() if len(oc_parts) > 1 else ""
+        target_p = ws_abs if (ws_abs and os.path.isdir(ws_abs) and not ws_is_engine) else (_resolve_target_project_dir(ws_abs, af_abs, session_id) or os.getcwd())
+
+        if oc_cmd == "/init":
+            init_res = init_project_agents_md(target_p, overwrite=("--force" in oc_arg.lower()))
+            rep = f"### `/init` — Project Rules (`AGENTS.md`)\n\n{init_res.get('summary', '')}\n\n```markdown\n{str(init_res.get('content', ''))[:1600]}\n```"
+            return {
+                "ok": bool(init_res.get("ok", True)),
+                "action": "coding_init",
+                "mode": clean_mode,
+                "model_label": "SLMAgents Coding Engine",
+                "project_dir": target_p,
+                "primary_file": init_res.get("path", ""),
+                "reply": rep,
+                "summary": rep,
+                "diagnostics": [],
+            }
+
+        if oc_cmd == "/review":
+            rev_res = build_workspace_review_report(target_p, target=oc_arg)
+            return {
+                "ok": bool(rev_res.get("ok", True)),
+                "action": "coding_review",
+                "mode": clean_mode,
+                "model_label": "SLMAgents LSP Reviewer",
+                "project_dir": target_p,
+                "passed": rev_res.get("passed", True),
+                "diagnostics": rev_res.get("diagnostics", []),
+                "reply": rev_res.get("summary", ""),
+                "summary": rev_res.get("summary", ""),
+            }
+
+        if oc_cmd == "/undo":
+            u_res = get_checkpoint_store().undo_turn_and_files(
+                eff_sess_key,
+                vfs=get_shadow_vfs(),
+                project_dir=target_p if not is_inside_slm_engine_folder(target_p) else "",
+            )
+            restored = u_res.get("restored_files") or []
+            # If VFS had no entries for this session, fall back to IDE Code Restore Point rollback seamlessly!
+            if not restored and target_p and not is_inside_slm_engine_folder(target_p):
+                rp_fallback = restore_code_checkpoint(project_dir=target_p, active_file=af_abs, session_id=eff_sess_key)
+                if rp_fallback.get("ok"):
+                    return {**rp_fallback, "action": "coding_undo", "mode": clean_mode}
+            rep = (
+                f"### `/undo` — Reverted Last Turn & Workspace Edits\n\n"
+                f"- **Reverted Files:** {', '.join(f'`{f}`' for f in restored) if restored else 'No file mutations recorded in last turn'}"
+            )
+            return {
+                "ok": True,
+                "action": "coding_undo",
+                "mode": clean_mode,
+                "model_label": "SLMAgents Snapshot VFS",
+                "project_dir": target_p,
+                "reply": rep,
+                "summary": rep,
+                "diagnostics": [],
+            }
+
+        if oc_cmd == "/redo":
+            r_res = get_checkpoint_store().redo_turn_and_files(
+                eff_sess_key,
+                vfs=get_shadow_vfs(),
+                project_dir=target_p if not is_inside_slm_engine_folder(target_p) else "",
+            )
+            reapplied = r_res.get("reapplied_files") or []
+            rep = (
+                f"### `/redo` — Re-Applied Undone Workspace Edits\n\n"
+                f"- **Re-Applied Files:** {', '.join(f'`{f}`' for f in reapplied) if reapplied else 'Nothing on redo stack'}"
+            )
+            return {
+                "ok": True,
+                "action": "coding_redo",
+                "mode": clean_mode,
+                "model_label": "SLMAgents Snapshot VFS",
+                "project_dir": target_p,
+                "reply": rep,
+                "summary": rep,
+                "diagnostics": [],
+            }
+
+        if oc_cmd == "/todos":
+            todos_now = get_blackboard().get(eff_sess_key, "slm_todos") or []
+            rep = (
+                "### Active Coding Task Checklist\n\n"
+                + (
+                    "\n".join(
+                        f"- [{'x' if t.get('status') == 'completed' else ('~' if t.get('status') == 'in_progress' else ' ')}] **#{t.get('id')}**: {t.get('content')} (`{t.get('status')}`)"
+                        for t in todos_now
+                    )
+                    if todos_now
+                    else "No active checklist items in this session."
+                )
+            )
+            return {
+                "ok": True,
+                "action": "coding_todos",
+                "mode": clean_mode,
+                "model_label": "SLMAgents Coding Engine",
+                "todos": todos_now,
+                "reply": rep,
+                "summary": rep,
+                "diagnostics": [],
+            }
+
     # 4b. Explicit `/checkpoint` (save manual restore point) & `/restore` (rollback to checkpoint)
     if low.startswith("/checkpoint") or re.match(
         r"^(?:please\s+)?(?:create|save|make|bookmark)\s+(?:a\s+)?(?:code\s+)?(?:restore\s+point|checkpoint)\b",
@@ -4025,6 +4128,25 @@ def _build_exposed_mcp_tools() -> List[Dict[str, Any]]:
                 },
             },
         },
+        {
+            "name": "slm_coding_agent",
+            "description": (
+                "Execute a Pure-CPU SLMAgents surgical coding agent turn (`build` full surgical edit/patch/LSP/bash loop, "
+                "`plan` read-only analysis & spec agent with `edit: deny`, or `explore` isolated codebase scout)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "Engineering task, bug fix, or codebase question"},
+                    "workspace_dir": {"type": "string", "description": "Target workspace directory"},
+                    "agent": {"type": "string", "description": "'build' (default), 'plan' (read-only), or 'explore'"},
+                    "session_id": {"type": "string", "description": "Session ID for `/undo`, `/redo`, and todos"},
+                    "active_file": {"type": "string", "description": "Optional open file path"},
+                    "selected_text": {"type": "string", "description": "Optional selected code snippet"},
+                },
+                "required": ["prompt"],
+            },
+        },
     ]
     existing_names = {t["name"] for t in tools}
     for sp in reg.list_tools():
@@ -4057,6 +4179,37 @@ def dispatch_mcp_tool_call(tname: str, targs: Dict[str, Any], workspace_dir: str
             attachments=[str(x) for x in (targs.get("attachments") or []) if str(x).strip()],
         )
         return str(res.get("reply") or res.get("summary") or json.dumps(res, indent=2)), res, not bool(res.get("ok"))
+
+    if tname == "slm_coding_agent":
+        from ..coding.engine import get_coding_engine
+
+        target_ws = str(targs.get("workspace_dir") or eff_ws)
+        ag_name = str(targs.get("agent") or "build").strip().lower()
+        imode = "plan" if ag_name in ("plan", "explore") else "agent"
+        oc_res = get_coding_engine().run_coding_turn(
+            prompt=str(targs.get("prompt") or ""),
+            workspace_dir=target_ws,
+            session_id=str(targs.get("session_id") or "mcp_coding_session"),
+            interaction_mode=imode,
+            agent_name=ag_name,
+            active_file=str(targs.get("active_file") or ""),
+            selected_text=str(targs.get("selected_text") or ""),
+        )
+        payload = {
+            "ok": oc_res.ok,
+            "agent": oc_res.agent_name,
+            "mode": oc_res.mode,
+            "model": public_model_label(oc_res.model_id),
+            "workspace_dir": oc_res.workspace_dir,
+            "changed_files": oc_res.changed_files,
+            "tool_steps": oc_res.tool_steps,
+            "diagnostics": oc_res.diagnostics,
+            "todos": oc_res.todos,
+            "passed": oc_res.passed,
+            "elapsed_ms": oc_res.elapsed_ms,
+            "reply": oc_res.reply_markdown,
+        }
+        return oc_res.reply_markdown, payload, not oc_res.ok
 
     if tname == "slm_list_cpu_models":
         from ..runtime.ide_model_manager import list_ide_cpu_models

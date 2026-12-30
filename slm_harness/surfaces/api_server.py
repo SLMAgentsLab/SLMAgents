@@ -1685,8 +1685,54 @@ def mount_harness_routes(app: FastAPI) -> None:
 
     @app.post("/api/harness/session/undo")
     async def undo_session_mutations(req: SessionActionRequest) -> Dict[str, Any]:
-        restored = get_shadow_vfs().undo_run(req.session_id)
-        return {"ok": True, "session_id": req.session_id, "restored_files": restored}
+        res = get_checkpoint_store().undo_turn_and_files(req.session_id, vfs=get_shadow_vfs())
+        return {"ok": True, "session_id": req.session_id, **res}
+
+    @app.post("/api/harness/session/redo")
+    async def redo_session_mutations(req: SessionActionRequest) -> Dict[str, Any]:
+        res = get_checkpoint_store().redo_turn_and_files(req.session_id, vfs=get_shadow_vfs())
+        return {"ok": True, "session_id": req.session_id, **res}
+
+    @app.get("/api/harness/coding/agents")
+    async def list_coding_agent_profiles(workspace_dir: str = "") -> Dict[str, Any]:
+        from ..coding.agents import get_agent_profile_registry
+        from ..coding.project_rules import get_custom_command_registry
+
+        ws = workspace_dir or get_config().workspace_dir
+        profs = get_agent_profile_registry().load_profiles(ws)
+        cmds = get_custom_command_registry().discover(ws)
+        return {
+            "ok": True,
+            "agents": [p.to_dict() for p in profs.values()],
+            "commands": [
+                {"name": c.name, "description": c.description, "agent": c.agent, "subtask": c.subtask, "source_path": c.source_path}
+                for c in cmds.values()
+            ],
+        }
+
+    @app.post("/api/harness/coding/init")
+    async def api_coding_init(request: Request) -> Dict[str, Any]:
+        from ..coding.project_rules import init_project_agents_md
+
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        ws = str((body or {}).get("workspace_dir") or get_config().workspace_dir)
+        overwrite = bool((body or {}).get("overwrite", False))
+        return await asyncio.to_thread(init_project_agents_md, ws, overwrite)
+
+    @app.post("/api/harness/coding/review")
+    async def api_coding_review(request: Request) -> Dict[str, Any]:
+        from ..coding.project_rules import build_workspace_review_report
+
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        ws = str((body or {}).get("workspace_dir") or get_config().workspace_dir)
+        target = str((body or {}).get("target") or "")
+        return await asyncio.to_thread(build_workspace_review_report, ws, target)
 
     @app.post("/api/harness/session/compact")
     async def compact_session(req: SessionActionRequest) -> Dict[str, Any]:
@@ -2842,6 +2888,34 @@ def mount_harness_routes(app: FastAPI) -> None:
             "diag_errors": so.get("diag_errors") or [],
             "markdown_response": arch_res.markdown_response,
             "structured_output": so,
+        }
+
+    @app.post("/api/projects/builder/redo")
+    async def redo_project_builder_edit(request: Request) -> Dict[str, Any]:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        folder_path = str(body.get("folder_path") or "")
+        project_slug = str(body.get("project_slug") or "")
+        session_id = str(body.get("session_id") or "default")
+
+        norm_dir, final_slug, proj_name, _ = _resolve_ui_project_target(folder_path, project_slug)
+        reapplied = await asyncio.to_thread(
+            get_shadow_vfs().redo_last_for_directory,
+            norm_dir,
+            session_id,
+        )
+        html_rel, _ = _find_project_html_entry(norm_dir)
+        return {
+            "status": "ok",
+            "mode": "redo",
+            "project_name": proj_name,
+            "project_slug": final_slug,
+            "project_dir": norm_dir,
+            "live_url": f"/projects/{final_slug}/{html_rel or 'index.html'}" if html_rel else "",
+            "reapplied_files": reapplied,
+            "changed_files": [os.path.basename(r.split(":", 1)[-1]) for r in reapplied],
         }
 
     @app.get("/api/projects/builder/run-status")

@@ -324,38 +324,56 @@ def execute_direct_file_coding_turn(
         repl_code = _unwrap_generic_code_fence(raw_repl).rstrip("\n")
         patched, _ = apply_whitespace_tolerant_replace(before_text, selected_text, repl_code)
         draft_code = (patched if patched is not None else before_text.replace(selected_text, repl_code, 1)).rstrip() + "\n"
-    elif not is_new_file and ext not in (".html", ".htm") and len(before_text.splitlines()) > 240:
-        # Large existing file -> ask for SEARCH/REPLACE patch first so small CPU models stay fast & lossless
+    elif not is_new_file and len(before_text.splitlines()) >= 25 and not re.search(
+        r"\b(?:rewrite\s+from\s+scratch|complete\s+redesign|redesign\s+and\s+polish)\b",
+        message.lower(),
+    ):
+        # SLMAgents Surgical Patch First: for ANY existing file >= 25 lines, ask for a compact structured or SEARCH/REPLACE patch
+        # against Hashline-numbered context (~50-150 output tokens -> 3-7s on CPU instead of 120s whole-file rewrites!)
+        from ..coding.tools import apply_unified_patch, format_hashline_slice
+
+        hashline_view = format_hashline_slice(before_text, target_rel, offset=1, limit=260)
         sys_p = (
-            f"You are a Principal Engineer editing `{target_rel}`. "
-            "Output targeted `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` block(s) matching exact lines from the file."
+            f"You are SLMAgents `build` surgically editing `{target_rel}` using targeted patches. "
+            "Do NOT rewrite the whole file. Output ONLY targeted `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` block(s) "
+            "(without `LINE#HASH|` prefixes inside the code lines) changing only the lines required."
         )
         usr_p = (
             f"Instruction: {message}{conv_block}\n\n"
-            f"Current `{target_rel}`:\n```\n{before_text[:4800]}\n```\n\n"
-            "Emit `===PATCH: " + target_rel + "===` with `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`:"
+            f"Current `{target_rel}` (Hashline view):\n```\n{hashline_view}\n```\n\n"
+            f"Emit `===PATCH: {target_rel}===` with minimal `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE` block(s):"
         )
-        raw_patch, model_used, _ = _slm_fn(sys_p, usr_p, 1300, 0.1)
-        hunks_map = parse_search_replace_blocks(raw_patch)
-        all_hunks = []
-        for hlist in hunks_map.values():
-            all_hunks.extend(hlist)
-        if not all_hunks:
-            # Try direct un-headered SEARCH/REPLACE regex
-            for hm in re.finditer(r"<{5,9}\s*SEARCH\s*\n([\s\S]*?)\n={5,9}\s*\n([\s\S]*?)\n>{5,9}\s*REPLACE", raw_patch):
-                all_hunks.append((hm.group(1), hm.group(2)))
-        patched_txt, applied_cnt = apply_search_replace_patches(before_text, all_hunks) if all_hunks else (before_text, 0)
-        if applied_cnt > 0 and patched_txt != before_text:
-            draft_code = patched_txt.rstrip() + "\n"
+        raw_patch, model_used, _ = _slm_fn(sys_p, usr_p, 850, 0.08)
+        ok_up, _, _ = apply_unified_patch(
+            project_dir,
+            raw_patch,
+            default_path=target_rel,
+            session_id="ide_direct_edit",
+            run_id=f"df_{int(time.time())}",
+        )
+        if ok_up and os.path.isfile(target_abs):
+            with open(target_abs, "r", encoding="utf-8", errors="replace") as rf_up:
+                draft_code = rf_up.read()
         else:
-            # Fallback to complete file synthesis
-            raw_full, model_used, _ = _slm_fn(
-                f"Output the complete updated `{target_rel}` inside a single code fence implementing the user's request.",
-                f"Instruction: {message}\n\nCurrent `{target_rel}`:\n```\n{before_text[:3800]}\n```",
-                1800,
-                0.1,
-            )
-            draft_code = unwrap_python_code_safely(raw_full, target_rel) if ext == ".py" else _unwrap_generic_code_fence(raw_full)
+            hunks_map = parse_search_replace_blocks(raw_patch)
+            all_hunks = []
+            for hlist in hunks_map.values():
+                all_hunks.extend(hlist)
+            if not all_hunks:
+                for hm in re.finditer(r"<{5,9}\s*SEARCH\s*\n([\s\S]*?)\n={5,9}\s*\n([\s\S]*?)\n>{5,9}\s*REPLACE", raw_patch):
+                    all_hunks.append((hm.group(1), hm.group(2)))
+            patched_txt, applied_cnt = apply_search_replace_patches(before_text, all_hunks) if all_hunks else (before_text, 0)
+            if applied_cnt > 0 and patched_txt != before_text:
+                draft_code = patched_txt.rstrip() + "\n"
+            else:
+                # Fallback to complete file synthesis only if patch didn't match
+                raw_full, model_used, _ = _slm_fn(
+                    f"Output the complete updated `{target_rel}` inside a single code fence implementing the user's request.",
+                    f"Instruction: {message}\n\nCurrent `{target_rel}`:\n```\n{before_text[:3800]}\n```",
+                    1800,
+                    0.1,
+                )
+                draft_code = unwrap_python_code_safely(raw_full, target_rel) if ext == ".py" else _unwrap_generic_code_fence(raw_full)
     else:
         # New file or compact (<165 lines) existing file -> direct complete synthesis
         ui_addon = f" {DESIGN_SYSTEM_PROMPT_ADDON}" if ext in (".html", ".htm", ".css") else ""

@@ -259,7 +259,7 @@ class ToolRegistry:
         # Dynamic risk adjustment for shell commands
         effective_risk = spec.risk_level
         cmd_hint = ""
-        if spec.name == "shell_exec" and isinstance(args.get("command"), str):
+        if spec.name in ("shell_exec", "bash") and isinstance(args.get("command"), str):
             cmd_hint = args["command"]
             effective_risk = classify_shell_command_risk(cmd_hint)
 
@@ -304,7 +304,7 @@ class ToolRegistry:
                 if spec.mutates_path_arg and isinstance(args.get(spec.mutates_path_arg), str):
                     perm_op = (
                         "create"
-                        if spec.name == "fs_write"
+                        if spec.name in ("fs_write", "write")
                         else ("delete" if spec.name == "fs_delete" else "edit")
                     )
                     cand_target = jail_for_perm.resolve_path(
@@ -316,7 +316,13 @@ class ToolRegistry:
                         cand_target, operation=perm_op
                     ):
                         decision = "allow"
-                elif spec.name == "shell_exec" and ctx.workspace_dir:
+                elif spec.name in ("multiedit", "apply_patch") and ctx.workspace_dir:
+                    norm_ws = os.path.realpath(ctx.workspace_dir)
+                    if not is_inside_slm_engine_folder(norm_ws) and perm_mgr.is_operation_allowed(
+                        norm_ws, operation="edit"
+                    ):
+                        decision = "allow"
+                elif spec.name in ("shell_exec", "bash") and ctx.workspace_dir:
                     norm_ws = os.path.realpath(ctx.workspace_dir)
                     if not is_inside_slm_engine_folder(norm_ws) and perm_mgr.is_operation_allowed(
                         norm_ws, operation="execute"
@@ -436,7 +442,13 @@ def get_tool_registry() -> ToolRegistry:
             if _GLOBAL_TOOLS is None:
                 reg = ToolRegistry()
                 from .builtin_tools import register_builtin_tools
+                from ..coding.engine import get_coding_engine
+                from ..coding.tools import register_coding_tools
 
                 register_builtin_tools(reg)
+                register_coding_tools(
+                    reg,
+                    task_runner_fn=lambda a, c: get_coding_engine().run_subagent_task(a, c),
+                )
                 _GLOBAL_TOOLS = reg
     return _GLOBAL_TOOLS

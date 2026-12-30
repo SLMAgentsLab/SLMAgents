@@ -684,6 +684,168 @@ class TurnStateMachine:
         bb = get_blackboard()
         ckpt = get_checkpoint_store()
 
+        # SLMAgents Instant Coding Slash Commands (`/init`, `/review`, `/undo`, `/redo`, `/share`, `/todos`) & Custom `.slm/commands/*.md`
+        raw_slash = (user_query or "").strip()
+        if raw_slash.startswith("/") and json_schema is None:
+            from ..coding.project_rules import (
+                build_workspace_review_report,
+                get_custom_command_registry,
+                init_project_agents_md,
+            )
+            from ..governance.policy import get_folder_permission_manager, is_inside_slm_engine_folder
+
+            s_parts = raw_slash.split(maxsplit=1)
+            s_cmd = s_parts[0].lower()
+            s_arg = s_parts[1].strip() if len(s_parts) > 1 else ""
+            target_ws = (
+                os.path.abspath(active_project_dir)
+                if (active_project_dir and os.path.isdir(active_project_dir))
+                else (get_folder_permission_manager().get_active_folder() or self.config.workspace_dir)
+            )
+
+            if s_cmd in ("/undo", "/redo"):
+                if s_cmd == "/undo":
+                    u_res = ckpt.undo_turn_and_files(session_id, vfs=get_shadow_vfs(), project_dir=target_ws if not is_inside_slm_engine_folder(target_ws) else "")
+                    files_list = u_res.get("restored_files") or []
+                    msg_md = (
+                        f"### Undid Last Turn & Workspace Changes\n\n"
+                        f"- **Rewound Turns:** `{u_res.get('rewound_turns', 0)}`\n"
+                        f"- **Restored Files:** {', '.join(f'`{f}`' for f in files_list) if files_list else 'No file mutations in last turn'}\n"
+                        + (f"- **Previous Prompt:** `{u_res['last_user_prompt'][:120]}`" if u_res.get("last_user_prompt") else "")
+                    )
+                else:
+                    r_res = ckpt.redo_turn_and_files(session_id, vfs=get_shadow_vfs(), project_dir=target_ws if not is_inside_slm_engine_folder(target_ws) else "")
+                    files_list = r_res.get("reapplied_files") or []
+                    msg_md = (
+                        f"### Redid Turn & Re-Applied Workspace Changes\n\n"
+                        f"- **Re-Applied Files:** {', '.join(f'`{f}`' for f in files_list) if files_list else 'Nothing on redo stack'}"
+                    )
+                self.bus.emit(EventType.TOKEN_DELTA, rid, session_id, text=msg_md, agent="slm_coding:vfs")
+                out_ur = TurnOutcome(
+                    run_id=rid,
+                    session_id=session_id,
+                    final_text=msg_md,
+                    agent_used="slm_cli_agent",
+                    mode=s_cmd.lstrip("/"),
+                    model_id="slm-shadow-vfs",
+                    backend="vfs",
+                    ttft_ms=2.0,
+                    tok_per_sec=300.0,
+                    total_ms=3.0,
+                    structured_output={"files_touched": files_list, "project_dir": target_ws},
+                )
+                self.bus.emit(EventType.RUN_COMPLETED, rid, session_id, agent="slm_cli_agent", **out_ur.to_dict())
+                cancels.remove(rid)
+                return out_ur
+
+            if s_cmd == "/init":
+                force_init = "--force" in s_arg.lower() or "overwrite" in s_arg.lower()
+                init_res = init_project_agents_md(target_ws, overwrite=force_init)
+                msg_md = f"### `/init` Project Rules Initialized\n\n{init_res.get('summary', '')}\n\n```markdown\n{str(init_res.get('content', ''))[:1600]}\n```"
+                self.bus.emit(EventType.TOKEN_DELTA, rid, session_id, text=msg_md, agent="slm_coding:init")
+                out_init = TurnOutcome(
+                    run_id=rid,
+                    session_id=session_id,
+                    final_text=msg_md,
+                    agent_used="slm_code_interpreter",
+                    mode="coding_init",
+                    model_id="slm-coding-init",
+                    backend="ast-indexer",
+                    ttft_ms=4.0,
+                    tok_per_sec=280.0,
+                    total_ms=8.0,
+                    structured_output=init_res,
+                )
+                self.bus.emit(EventType.RUN_COMPLETED, rid, session_id, agent="slm_code_interpreter", **out_init.to_dict())
+                cancels.remove(rid)
+                return out_init
+
+            if s_cmd == "/review":
+                rev_res = build_workspace_review_report(target_ws, target=s_arg)
+                msg_md = str(rev_res.get("summary") or "")
+                self.bus.emit(EventType.TOKEN_DELTA, rid, session_id, text=msg_md, agent="slm_coding:review")
+                out_rev = TurnOutcome(
+                    run_id=rid,
+                    session_id=session_id,
+                    final_text=msg_md,
+                    agent_used="slm_security",
+                    mode="coding_review",
+                    model_id="slm-coding-lsp",
+                    backend="lsp-reviewer",
+                    ttft_ms=5.0,
+                    tok_per_sec=260.0,
+                    total_ms=15.0,
+                    structured_output=rev_res,
+                )
+                self.bus.emit(EventType.RUN_COMPLETED, rid, session_id, agent="slm_security", **out_rev.to_dict())
+                cancels.remove(rid)
+                return out_rev
+
+            if s_cmd == "/todos":
+                todos_now = bb.get(session_id, "slm_todos") or []
+                if not todos_now:
+                    msg_md = "### Active Task Checklist\n\nNo active todo items recorded in this session yet."
+                else:
+                    msg_md = "### Active Task Checklist\n\n" + "\n".join(
+                        f"- [{'x' if t.get('status') == 'completed' else ('~' if t.get('status') == 'in_progress' else ' ')}] **#{t.get('id')}**: {t.get('content')} (`{t.get('status')}`)"
+                        for t in todos_now
+                    )
+                self.bus.emit(EventType.TOKEN_DELTA, rid, session_id, text=msg_md, agent="slm_coding:todos")
+                out_td = TurnOutcome(
+                    run_id=rid,
+                    session_id=session_id,
+                    final_text=msg_md,
+                    agent_used="slm_task_planner",
+                    mode="coding_todos",
+                    ttft_ms=2.0,
+                    tok_per_sec=300.0,
+                    total_ms=3.0,
+                    structured_output={"todos": todos_now},
+                )
+                self.bus.emit(EventType.RUN_COMPLETED, rid, session_id, agent="slm_task_planner", **out_td.to_dict())
+                cancels.remove(rid)
+                return out_td
+
+            if s_cmd == "/share":
+                from ..tools.file_exporter import export_content_to_file
+
+                transcript_md = get_session_memory().export_session(session_id, fmt="markdown")
+                ef = export_content_to_file(
+                    content=transcript_md or "# SLMAgents Session Transcript\n(empty session)",
+                    fmt="md",
+                    filename=f"slmagents_session_{session_id[:12]}.md",
+                    title="SLMAgents Session Share",
+                )
+                msg_md = (
+                    f"### Session Shared & Exported\n\n"
+                    f"- **Session ID:** `{session_id}`\n"
+                    f"- **Download Transcript:** [{ef.filename}]({ef.download_url})"
+                )
+                self.bus.emit(EventType.TOKEN_DELTA, rid, session_id, text=msg_md, agent="slm_coding:share")
+                out_sh = TurnOutcome(
+                    run_id=rid,
+                    session_id=session_id,
+                    final_text=msg_md,
+                    agent_used="slm_summarizer",
+                    mode="coding_share",
+                    ttft_ms=3.0,
+                    tok_per_sec=280.0,
+                    total_ms=6.0,
+                    structured_output=ef.to_dict(),
+                )
+                self.bus.emit(EventType.RUN_COMPLETED, rid, session_id, agent="slm_summarizer", **out_sh.to_dict())
+                cancels.remove(rid)
+                return out_sh
+
+            # Expand custom Markdown command templates from `.slm/commands/*.md`
+            custom_hit = get_custom_command_registry().try_expand(raw_slash, target_ws)
+            if custom_hit is not None:
+                c_spec, expanded_prompt = custom_hit
+                user_query = expanded_prompt
+                forced_mode = ExecutionMode.REACT_LOOP
+                if c_spec.agent == "plan":
+                    imode = "plan"
+
         # Hydrate prior conversation turns from client history if server checkpoint lineage is empty
         # (e.g. after server/Space restart or resuming a browser localStorage session).
         if client_history:
@@ -2769,15 +2931,28 @@ class TurnStateMachine:
         )
         if read_only:
             base_tools: Sequence[str] = (
-                ("artifact_inspect", "diagnose_project", "fs_list", "fs_grep", "fs_read")
+                ("artifact_inspect", "diagnose_project", "read", "glob", "grep", "lsp", "task", "todoread", "skill", "fs_list", "fs_grep", "fs_read")
                 if coding_or_debug
-                else ("artifact_inspect", "fs_list", "fs_read")
+                else ("artifact_inspect", "read", "glob", "fs_list", "fs_read")
             )
         else:
             base_tools = (
                 (
                     "artifact_inspect",
                     "diagnose_project",
+                    "read",
+                    "glob",
+                    "grep",
+                    "lsp",
+                    "edit",
+                    "multiedit",
+                    "apply_patch",
+                    "write",
+                    "bash",
+                    "task",
+                    "todowrite",
+                    "todoread",
+                    "skill",
                     "fs_list",
                     "fs_grep",
                     "fs_read",
@@ -2788,26 +2963,34 @@ class TurnStateMachine:
                     "python_sandbox",
                 )
                 if coding_or_debug
-                else ("artifact_inspect", "fs_list", "fs_read", "fs_write")
+                else ("artifact_inspect", "read", "glob", "write", "fs_list", "fs_read", "fs_write")
             )
-        selected_tools = reg.select_relevant_tools(user_query, top_k=10, always_include=base_tools)
+        selected_tools = reg.select_relevant_tools(user_query, top_k=14, always_include=base_tools)
         if read_only:
-            selected_tools = [t for t in selected_tools if t.name not in ("fs_write", "fs_edit", "fs_delete", "shell_exec")]
+            selected_tools = [
+                t for t in selected_tools
+                if t.name not in ("fs_write", "fs_edit", "fs_delete", "shell_exec", "write", "edit", "multiedit", "apply_patch", "bash", "todowrite")
+            ]
         tools_prompt = reg.format_tools_prompt(selected_tools)
-        step_grammar = reg.build_react_step_grammar(selected_tools)
 
+        from ..coding.project_rules import discover_project_instructions, expand_at_mentions
+
+        proj_rules_txt = discover_project_instructions(eff_workspace)
+        at_ctx_txt = expand_at_mentions(user_query, eff_workspace)
         ws_files_preview = self._summarize_workspace_files(eff_workspace, limit=25)
         react_ws_header = (
-            "### Active Coding Workspace\n"
+            "### Active SLMAgents Coding Workspace\n"
             f"- Working Directory: `{eff_workspace}`\n"
-            f"- Mode: {'READ-ONLY (inspect & explain only; do not modify files)' if read_only else 'AGENT (read, create, edit, delete files & run tests)'}\n"
+            f"- Agent Profile: `{'plan' if read_only else 'build'}` ({'READ-ONLY — edit/write strictly denied' if read_only else 'FULL ACCESS — Hashline surgical edit/multiedit/apply_patch/write/lsp/bash enabled'})\n"
             f"- Top-Level Entries: {ws_files_preview}\n"
-            "- Rules: Pass relative file paths (e.g. `utils.py`, `src/app.py`) to `fs_read`, `fs_write`, `fs_edit`, `fs_list`, `fs_grep`. "
+            "- Rules: Pass relative file paths (e.g. `utils.py`, `src/app.py`) to `read`, `edit`, `multiedit`, `apply_patch`, `write`, `glob`, `grep`, `lsp`. "
             + (
-                "When the user asks to create or edit a file, ALWAYS call `fs_write` or `fs_edit` to write real code to disk rather than only printing a code block in chat, and verify syntax/tests before finishing."
+                "Inspect existing files with `read` (`LINE#HASH|`) or `lsp(documentSymbol)` first, prefer surgical `edit`/`multiedit`/`apply_patch` over whole-file rewrites, and resolve any post-edit `LSP Diagnostics` before finishing."
                 if not read_only
-                else "Inspect real files via `fs_list`/`fs_read`/`fs_grep` before answering."
+                else "Inspect real files via `glob`/`read`/`grep`/`lsp` before answering."
             )
+            + (f"\n\n{proj_rules_txt}" if proj_rules_txt else "")
+            + (f"\n\n{at_ctx_txt}" if at_ctx_txt else "")
         )
         react_extra_sys = f"{extra_sys}\n\n{react_ws_header}".strip() if extra_sys else react_ws_header
 
@@ -2903,14 +3086,17 @@ class TurnStateMachine:
                 messages.append({"role": "user", "content": steer_msg})
                 self.bus.emit(EventType.STEER_INJECTED, run_id, session_id, hints=steers)
 
+            from ..coding.engine import compact_message_window, parse_model_tool_calls
+
+            messages = compact_message_window(messages, keep_recent_tool_pairs=2)
             with tracer.span(run_id, f"react_step_{step_idx}", "llm", parent_id=parent_span_id) as sp:
+                # Zero-GBNF fast CPU generation (supports both `<tool_call>` and JSON action format without full-vocab GBNF overhead)
                 gen = rt.generate(
                     role="primary",
                     reasoning_effort=reasoning_effort,
                     messages=messages,
-                    max_tokens=max(1400, int(max_tokens or 1400)),
-                    temperature=0.0,
-                    grammar=step_grammar,
+                    max_tokens=max(1200, int(max_tokens or 1200)),
+                    temperature=0.05,
                     cancel_token=cancel_token,
                 )
                 model_id = gen.model_id
@@ -2920,6 +3106,12 @@ class TurnStateMachine:
                 sp.attributes.update({"model_id": model_id, "tok_per_sec": tps})
 
             parsed, err = extract_and_repair_json(gen.text)
+            if err is not None or not isinstance(parsed, dict) or ("action" not in parsed and "tool" not in parsed):
+                oc_calls, oc_lead = parse_model_tool_calls(gen.text)
+                if oc_calls:
+                    first_tool, first_args = oc_calls[0]
+                    parsed = {"action": "call_tool", "tool": first_tool, "arguments": first_args, "thought": oc_lead}
+                    err = None
             if err is not None or not isinstance(parsed, dict):
                 # Model emitted direct prose answer
                 ans = gen.text.strip()
@@ -2996,10 +3188,14 @@ class TurnStateMachine:
                 t_res = reg.execute(t_name, t_args, tool_ctx)
                 t_span.attributes.update({"ok": t_res.ok, "duration_ms": t_res.duration_ms})
 
-            if t_res.ok and t_name in ("fs_write", "fs_edit", "fs_delete"):
+            if t_res.ok and t_name in ("fs_write", "fs_edit", "fs_delete", "write", "edit", "multiedit", "apply_patch"):
                 mut_p = str(t_args.get("path") or t_args.get("file_path") or t_args.get("filename") or "").strip()
                 if mut_p:
                     mutated_files.append(mut_p)
+                elif t_name == "multiedit" and isinstance(t_args.get("edits"), list):
+                    for ed_item in t_args["edits"]:
+                        if isinstance(ed_item, dict) and ed_item.get("path"):
+                            mutated_files.append(str(ed_item["path"]))
 
             self.bus.emit(
                 EventType.TOOL_RESULT,
@@ -4260,6 +4456,16 @@ class TurnStateMachine:
             project_ctx=proj_ctx,
             has_active_project=bool(target_dir and os.path.isdir(target_dir)),
         )
+        # Hard Anti-Hijack Read-Only Question Guard (asking a question in `build` mode MUST NEVER rewrite files!)
+        if app_intent == "modify" and (
+            q_head_early.rstrip().endswith("?")
+            or re.match(
+                r"^\s*(?:is|are|was|were|what|why|how|where|which|who|when|does|do|did|can|could|explain|describe|summarize|tell\s+me)\b",
+                q_head_early,
+                re.IGNORECASE,
+            )
+        ):
+            app_intent = "ask_app"
         if is_app_img and app_intent == "none" and target_dir and os.path.isdir(target_dir):
             app_intent = "modify"
 

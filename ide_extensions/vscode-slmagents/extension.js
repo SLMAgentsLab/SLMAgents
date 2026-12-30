@@ -1249,6 +1249,14 @@ function deriveSessionTitle(rawText, attachments) {
     const arg = cleaned.slice("/sql".length).trim();
     return arg ? `SQL: ${arg}`.slice(0, 52) : "SQL Verification";
   }
+  if (cleaned.startsWith("/init")) return "Initialize AGENTS.md Rules";
+  if (cleaned.startsWith("/review")) {
+    const arg = cleaned.slice("/review".length).trim();
+    return arg ? `Code Review: ${arg}`.slice(0, 52) : "Workspace Code Review";
+  }
+  if (cleaned === "/undo") return "Undo Last Edit";
+  if (cleaned === "/redo") return "Redo Last Edit";
+  if (cleaned === "/todos") return "Task Checklist";
   return cleaned.length > 52 ? `${cleaned.slice(0, 49).trim()}...` : cleaned;
 }
 

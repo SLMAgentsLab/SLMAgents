@@ -1,0 +1,85 @@
+"""
+SLMAgents Pure-CPU Surgical Coding Agent Package (`slm_harness/coding`).
+"""
+
+from .agents import AgentProfile, AgentProfileRegistry, get_agent_profile_registry
+from .engine import (
+    SLMCodingEngine,
+    SLMCodingTurnResult,
+    build_compact_tools_system_block,
+    compact_message_window,
+    get_coding_engine,
+    parse_model_tool_calls,
+    summarize_workspace_inventory,
+)
+from .lsp import (
+    DiagnosticItem,
+    SymbolItem,
+    compute_line_hash,
+    diagnose_file,
+    diagnose_workspace,
+    extract_file_symbols,
+    run_lsp_query,
+)
+from .project_rules import (
+    CustomCommandRegistry,
+    CustomSlashCommand,
+    PermissionRuleEngine,
+    build_workspace_review_report,
+    discover_project_instructions,
+    expand_at_mentions,
+    get_custom_command_registry,
+    init_project_agents_md,
+)
+from .tools import (
+    EditOutcome,
+    apply_multiedit,
+    apply_surgical_edit,
+    apply_unified_patch,
+    auto_format_touched_file,
+    format_hashline_slice,
+    register_coding_tools,
+    run_glob_search,
+    run_governed_bash,
+    run_grep_search,
+    strip_hashline_prefixes,
+)
+
+__all__ = [
+    "AgentProfile",
+    "AgentProfileRegistry",
+    "CustomCommandRegistry",
+    "CustomSlashCommand",
+    "DiagnosticItem",
+    "EditOutcome",
+    "PermissionRuleEngine",
+    "SLMCodingEngine",
+    "SLMCodingTurnResult",
+    "SymbolItem",
+    "apply_multiedit",
+    "apply_surgical_edit",
+    "apply_unified_patch",
+    "auto_format_touched_file",
+    "build_compact_tools_system_block",
+    "build_workspace_review_report",
+    "compact_message_window",
+    "compute_line_hash",
+    "diagnose_file",
+    "diagnose_workspace",
+    "discover_project_instructions",
+    "expand_at_mentions",
+    "extract_file_symbols",
+    "format_hashline_slice",
+    "get_agent_profile_registry",
+    "get_coding_engine",
+    "get_custom_command_registry",
+    "init_project_agents_md",
+    "parse_model_tool_calls",
+    "register_coding_tools",
+    "run_glob_search",
+    "run_governed_bash",
+    "run_grep_search",
+    "run_lsp_query",
+    "strip_hashline_prefixes",
+    "summarize_workspace_inventory",
+]

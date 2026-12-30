@@ -77,6 +77,10 @@ SLASH_COMMANDS = [
     "/high",
     "/model",
     "/plan",
+    "/init",
+    "/review",
+    "/todos",
+    "/share",
     "/attach",
     "/sql",
     "/compact",
@@ -84,6 +88,7 @@ SLASH_COMMANDS = [
     "/branches",
     "/rewind",
     "/undo",
+    "/redo",
     "/memory",
     "/approve",
     "/trace",
@@ -456,8 +461,44 @@ def run_interactive_chat(
                     continue
 
                 if cmd == "/undo":
-                    restored = get_shadow_vfs().undo_run(sid)
-                    print(f"Undid last workspace mutations: {restored or '(no file mutations recorded)'}")
+                    u_res = ckpt.undo_turn_and_files(sid, vfs=get_shadow_vfs())
+                    print(f"Undid last turn & workspace mutations: {u_res.get('restored_files') or '(no file mutations recorded)'}")
+                    continue
+
+                if cmd == "/redo":
+                    r_res = ckpt.redo_turn_and_files(sid, vfs=get_shadow_vfs())
+                    print(f"Redid turn & re-applied workspace mutations: {r_res.get('reapplied_files') or '(nothing on redo stack)'}")
+                    continue
+
+                if cmd == "/init":
+                    from ..coding.project_rules import init_project_agents_md
+
+                    res_i = init_project_agents_md(cfg.workspace_dir, overwrite=("--force" in arg.lower()))
+                    print(res_i.get("summary") or json.dumps(res_i, indent=2))
+                    continue
+
+                if cmd == "/review":
+                    from ..coding.project_rules import build_workspace_review_report
+
+                    res_r = build_workspace_review_report(cfg.workspace_dir, target=arg)
+                    print(res_r.get("summary") or json.dumps(res_r, indent=2))
+                    continue
+
+                if cmd == "/todos":
+                    todos_cli = get_blackboard().get(sid, "slm_todos") or []
+                    if not todos_cli:
+                        print("(no active todos in session)")
+                    else:
+                        for t in todos_cli:
+                            print(f"  [{t.get('status')}] #{t.get('id')}: {t.get('content')}")
+                    continue
+
+                if cmd == "/share":
+                    out_file = arg or os.path.join(cfg.workspace_dir, f"{sid}_share.md")
+                    body = get_session_memory().export_session(sid, fmt="markdown")
+                    with open(out_file, "w", encoding="utf-8") as f:
+                        f.write(body)
+                    print(f"Shared session transcript to {out_file} ({len(body)} chars)")
                     continue
 
                 if cmd == "/memory":
