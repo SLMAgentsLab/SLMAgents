@@ -254,10 +254,13 @@ class NanoOrchestratorEngine:
         if not os.path.isdir(path):
             return
 
-        # 1. Check GGUF directory
+        # 1. Check GGUF directory (prefer full-precision F32 when available, then Q8_0)
         gguf_files = sorted([f for f in os.listdir(path) if f.endswith(".gguf")])
         if gguf_files:
-            preferred = next((f for f in gguf_files if "Q8_0" in f), gguf_files[0])
+            preferred = next(
+                (f for f in gguf_files if "F32" in f),
+                next((f for f in gguf_files if "Q8_0" in f), gguf_files[0]),
+            )
             self._try_load_gguf_file(os.path.join(path, preferred), fallback_tok_dir=path)
             return
 
@@ -1405,8 +1408,8 @@ _SHARED_NANO_ENGINE_INSTANCE: Optional[NanoOrchestratorEngine] = None
 
 def resolve_default_nano_checkpoint_dir() -> Optional[str]:
     """
-    Auto-discovers the trained `SLMAgents-NanoOrchestrator` checkpoint in
-    `models/nano_orchestrator_build/` (preferring Pure-CPU INT8 ONNX -> FP16 ONNX -> GGUF -> SafeTensors).
+    Auto-discovers the latest trained `SLMAgents-NanoOrchestrator` checkpoint in
+    `models/nano_orchestrator_build/`, prioritizing Full-Precision (`FP32`) Encoder-Decoder checkpoints first.
     """
     env_dir = (os.environ.get("SLM_NANO_ORCHESTRATOR_DIR") or "").strip()
     if env_dir and os.path.exists(env_dir):
@@ -1419,14 +1422,16 @@ def resolve_default_nano_checkpoint_dir() -> Optional[str]:
         return None
 
     ordered_candidates = (
+        "slm-nano-orchestrator-safetensors-fp32",
+        "slm-nano-orchestrator-onnx-fp32",
+        "slm-nano-orchestrator-micro_25m",
+        "slm-nano-orchestrator-nano_248m",
         "slm-nano-orchestrator-onnx-int8",
         "slm-nano-orchestrator-onnx-fp16",
-        "slm-nano-orchestrator-gguf",
         "slm-nano-orchestrator-safetensors-fp16",
-        "slm-nano-orchestrator-micro_25m",
+        "slm-nano-orchestrator-gguf",
         "slm-nano-orchestrator-mlx-8bit",
         "slm-nano-orchestrator-mlx-4bit",
-        "slm-nano-orchestrator-nano_248m",
     )
     for folder in ordered_candidates:
         cand = os.path.join(build_root, folder)
@@ -1437,18 +1442,18 @@ def resolve_default_nano_checkpoint_dir() -> Optional[str]:
 
 def get_nano_orchestrator_engine(checkpoint_dir: Optional[str] = None) -> NanoOrchestratorEngine:
     """
-    Returns the hot process-wide `NanoOrchestratorEngine` singleton (<10ms routing & DAG planning)
-    backed by the trained `models/nano_orchestrator_build/` checkpoint and `GenericNeuralAgentRouter`.
+    Returns the hot process-wide `NanoOrchestratorEngine` singleton backed by the latest
+    Full-Precision (`FP32`) `models/nano_orchestrator_build/` checkpoint and `GenericNeuralAgentRouter`.
     """
     global _SHARED_NANO_ENGINE_INSTANCE
     if checkpoint_dir:
-        return NanoOrchestratorEngine(checkpoint_dir=checkpoint_dir)
+        return NanoOrchestratorEngine(checkpoint_dir=checkpoint_dir, eager_load_decoder=True)
     if _SHARED_NANO_ENGINE_INSTANCE is None:
         with _SHARED_NANO_ENGINE_LOCK:
             if _SHARED_NANO_ENGINE_INSTANCE is None:
                 _SHARED_NANO_ENGINE_INSTANCE = NanoOrchestratorEngine(
                     checkpoint_dir=resolve_default_nano_checkpoint_dir(),
-                    eager_load_decoder=False,
+                    eager_load_decoder=True,
                 )
     return _SHARED_NANO_ENGINE_INSTANCE
 

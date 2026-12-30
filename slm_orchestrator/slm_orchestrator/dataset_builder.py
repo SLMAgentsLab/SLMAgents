@@ -1080,6 +1080,17 @@ def tokenize_sft_example_with_mask_and_spans(
     labels = ([-100] * prompt_len + target_ids)[:max_seq_len]
     attention_mask = [1] * len(input_ids)
 
+    # Native Seq2Seq Encoder-Decoder Split (`encoder_input_ids` -> Bidirectional Encoder, `decoder_labels` -> Cross-Attending Decoder)
+    enc_ids = prompt_ids[: max(64, max_seq_len - 512)]
+    enc_mask = [1] * len(enc_ids)
+    dec_labels = target_ids[:512]
+    think_start_id = 14
+    if hasattr(tokenizer, "convert_tokens_to_ids"):
+        tid = tokenizer.convert_tokens_to_ids("<|think|>")
+        if isinstance(tid, int) and tid >= 0:
+            think_start_id = tid
+    dec_input_ids = [think_start_id] + dec_labels[:-1] if dec_labels else [think_start_id]
+
     cand_first_toks: Dict[str, int] = {}
     for ag in example.agents:
         enc = tokenizer.encode(ag["name"], add_special_tokens=False)
@@ -1099,6 +1110,7 @@ def tokenize_sft_example_with_mask_and_spans(
             search_from = val_char_start
             prefix_ids = tokenizer.encode(full_text[:val_char_start], add_special_tokens=False)
             decision_tok_pos = len(prefix_ids)
+            dec_target_Offset = len(tokenizer.encode(target_text[: (val_char_start - len(prompt_text))], add_special_tokens=False))
             if prompt_len <= decision_tok_pos < len(input_ids):
                 gold_tok = int(input_ids[decision_tok_pos])
                 neg_toks = [tid for tid in cand_first_toks.values() if tid != gold_tok]
@@ -1106,21 +1118,22 @@ def tokenize_sft_example_with_mask_and_spans(
                     choice_spans.append(
                         {
                             "pos": decision_tok_pos - 1,
+                            "dec_pos": min(max(0, len(dec_labels) - 1), dec_target_Offset),
                             "gold_first_tok": gold_tok,
                             "neg_first_toks": sorted(set(neg_toks)),
                         }
                     )
 
-    # WSP Token-Salience & 4-Class Discourse-Role Supervision Targets
-    wsp_targets = build_wsp_token_targets_for_prompt(example.user_prompt, tokenizer, max_len=prompt_len)
-    wsp_sal = [1] * len(input_ids)
-    wsp_roles = [-100] * len(input_ids)
+    # WSP Token-Salience & 4-Class Discourse-Role Supervision Targets (aligned to Bidirectional Encoder tokens)
+    wsp_targets = build_wsp_token_targets_for_prompt(example.user_prompt, tokenizer, max_len=len(enc_ids))
+    wsp_sal = [1] * len(enc_ids)
+    wsp_roles = [-100] * len(enc_ids)
     p_marker_idx = prompt_text.find("<|prompt|>\n")
     if p_marker_idx != -1:
         p_tok_offset = len(tokenizer.encode(prompt_text[: p_marker_idx + len("<|prompt|>\n")], add_special_tokens=False))
         for j, (sal_v, role_v) in enumerate(zip(wsp_targets["wsp_salience_targets"], wsp_targets["wsp_role_targets"])):
             pos_j = p_tok_offset + j
-            if pos_j < prompt_len:
+            if pos_j < len(enc_ids):
                 wsp_sal[pos_j] = int(sal_v)
                 wsp_roles[pos_j] = int(role_v)
 
@@ -1128,6 +1141,10 @@ def tokenize_sft_example_with_mask_and_spans(
         "input_ids": input_ids,
         "attention_mask": attention_mask,
         "labels": labels,
+        "encoder_input_ids": enc_ids,
+        "encoder_attention_mask": enc_mask,
+        "decoder_input_ids": dec_input_ids,
+        "decoder_labels": dec_labels,
         "prompt_mask_ratio": float(prompt_len) / float(max(1, len(input_ids))),
         "choice_spans": choice_spans,
         "wsp_salience_targets": wsp_sal,

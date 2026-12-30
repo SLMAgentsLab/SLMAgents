@@ -506,6 +506,8 @@ class GenericNeuralAgentRouter:
         here = os.path.abspath(os.path.dirname(__file__))
         repo_root = os.path.abspath(os.path.join(here, "..", ".."))
         candidates = [
+            os.path.join(repo_root, "models", "nano_orchestrator_build", "slm-nano-orchestrator-safetensors-fp32", "generic_neural_router.pt"),
+            os.path.join(repo_root, "models", "nano_orchestrator_build", "slm-nano-orchestrator-onnx-fp32", "generic_neural_router.pt"),
             os.path.join(repo_root, "models", "nano_orchestrator_build", "slm-nano-orchestrator-micro_25m", "generic_neural_router.pt"),
             os.path.join(repo_root, "models", "nano_orchestrator_build", "slm-nano-orchestrator-safetensors-fp16", "generic_neural_router.pt"),
             os.path.join(repo_root, "models", "nano_orchestrator_build", "slm-nano-orchestrator-gguf", "generic_neural_router.pt"),
@@ -667,6 +669,11 @@ class GenericNeuralAgentRouter:
             sub_cos = float(np.dot(c_sub, a_sub))
             con_cos = float(np.dot(c_con, a_con))
             deliv_dot = float(np.dot(c_deliv, a_deliv))
+            # When the user explicitly requests a conceptual explanation/overview (`c_deliv[15] >= 0.85`),
+            # suppress topic-cluster bleed onto narrow execution specialists (`a_deliv[15] < 0.5`).
+            if c_deliv[15] >= 0.85 and a_deliv[15] < 0.5:
+                con_cos = 0.0
+                sub_cos *= 0.25
             max_fast_signal = max(max_fast_signal, sub_cos, con_cos, deliv_dot)
             if c_has_deliv and deliv_dot == 0.0 and float(a_deliv.sum()) > 0.1:
                 deliv_dot = -0.45
