@@ -137,6 +137,10 @@ class EventBus:
             if qs is not None and len(qs) == 0:
                 self._run_queues.pop(run_id, None)
 
+    def has_run_subscribers(self, run_id: str) -> bool:
+        with self._lock:
+            return bool(self._run_queues.get(run_id))
+
     def emit(
         self,
         event_type: EventType,

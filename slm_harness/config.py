@@ -225,11 +225,11 @@ PROFILE_PRESETS: Dict[CPUProfile, Dict[str, Any]] = {
         "speculative_lookup": True,
         "prefill_chunk_size": 256,
         "role_bindings": {
-            "primary": "qwen2.5-coder-1.5b-onnx",
-            "router": "qwen2.5-coder-1.5b-onnx",
-            "coding": "qwen2.5-coder-1.5b-onnx",
-            "sql": "qwen2.5-coder-1.5b-onnx",
-            "math": "qwen2.5-coder-1.5b-onnx",
+            "primary": "qwen3.5-0.8b-gguf",
+            "router": "qwen3.5-0.8b-gguf",
+            "coding": "qwen3.5-0.8b-gguf",
+            "sql": "qwen2.5-text2sql-onnx",
+            "math": "qwen3.5-0.8b-gguf",
             "embeddings": "minilm-embed-onnx",
             "reranker": "bge-reranker-int8-onnx",
             "stt": "whisper-small-int8-onnx",
@@ -352,20 +352,20 @@ class HarnessConfig:
                 return ["qwen3.5-0.8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-onnx"]
             if effort == "high":
                 if available_ram_mb >= 5400:
-                    return ["qwen3-8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-gguf"]
-                return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-gguf"]
+                    return ["qwen3-8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-coder-1.5b-onnx"]
+                return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-coder-1.5b-onnx"]
             # medium
-            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-gguf", "qwen3.5-0.8b-onnx"]
+            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen3.5-0.8b-onnx"]
 
         # primary / general
         if effort == "low":
             return ["qwen3.5-0.8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-onnx"]
         if effort == "high":
             if available_ram_mb >= 5400:
-                return ["qwen3-8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf"]
-            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf", "qwen3.5-0.8b-onnx"]
+                return ["qwen3-8b-gguf", "qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx"]
+            return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-onnx"]
         # medium
-        return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-gguf", "qwen3.5-0.8b-onnx"]
+        return ["qwen3-4b-gguf", "qwen2.5-coder-3b-onnx", "qwen3.5-0.8b-gguf", "qwen2.5-coder-1.5b-onnx", "qwen2.5-1.5b-onnx", "qwen3.5-0.8b-onnx"]
 
     @staticmethod
     def _has_weights_at(spec: ModelSpec, base_dir: str) -> bool:

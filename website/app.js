@@ -2200,6 +2200,92 @@ function _registerSessionUnloadCleanup() {
   window.addEventListener("pagehide", _notifySessionUnload);
 }
 
+// Screen Wake Lock & Sleep/Network Suspension Resilience Helpers
+let _slmScreenWakeLockSentinel = null;
+
+async function acquireSlmScreenWakeLock() {
+  try {
+    if (typeof navigator === "undefined" || !navigator.wakeLock || typeof navigator.wakeLock.request !== "function") {
+      return;
+    }
+    if (document.visibilityState !== "visible") return;
+    if (_slmScreenWakeLockSentinel && !_slmScreenWakeLockSentinel.released) return;
+    _slmScreenWakeLockSentinel = await navigator.wakeLock.request("screen");
+    _slmScreenWakeLockSentinel.addEventListener("release", () => {
+      _slmScreenWakeLockSentinel = null;
+    });
+  } catch (_) {}
+}
+
+async function releaseSlmScreenWakeLock() {
+  try {
+    const activeCount = Object.keys(window.activeHarnessRuns || {}).length;
+    if (activeCount > 0) return;
+    if (_slmScreenWakeLockSentinel) {
+      const sentinel = _slmScreenWakeLockSentinel;
+      _slmScreenWakeLockSentinel = null;
+      await sentinel.release();
+    }
+  } catch (_) {}
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && Object.keys(window.activeHarnessRuns || {}).length > 0) {
+      acquireSlmScreenWakeLock();
+    }
+  });
+}
+
+function createBackendExecutionError(message) {
+  const err = new Error(message || "Execution error");
+  err._isBackendExecutionError = true;
+  return err;
+}
+
+function isTransientSleepOrNetworkError(err) {
+  if (!err) return false;
+  if (err._isBackendExecutionError) return false;
+  if (err.name === "AbortError") return false;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return true;
+  if (err.name === "TypeError") return true;
+  const msg = String(err.message || err || "");
+  return /failed to fetch|network\s*error|load failed|network connection was lost|err_network|io_suspended|suspended|socket|econnreset|timed?\s*out|offline/i.test(msg);
+}
+
+function waitForScreenWakeOrDelay(ms) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(tid);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onWake);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", onWake);
+        window.removeEventListener("online", onWake);
+      }
+      resolve();
+    };
+    const onWake = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        finish();
+      }
+    };
+    const tid = setTimeout(finish, ms);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onWake);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", onWake);
+      window.addEventListener("online", onWake);
+    }
+  });
+}
+
 function initChatPage() {
   loadChatSessionsFromStorage();
   if (chatSessions.length === 0) {
@@ -2212,6 +2298,7 @@ function initChatPage() {
   _registerSessionUnloadCleanup();
   renderChatSessionList();
   renderCurrentSessionMessages();
+  _resumePersistedInFlightSessions();
   startLiveRAMMonitor();
   initCustomAgentDropdown();
   
@@ -2308,7 +2395,12 @@ function loadChatSessionsFromStorage() {
       chatSessions = JSON.parse(raw);
       let mutated = false;
       chatSessions.forEach(sess => {
-        if (sess.isGenerating && !window.activeHarnessRunId) {
+        const hasRecentPersistedRun = Boolean(
+          sess._persistedReqId &&
+          sess._persistedStartedAt &&
+          (Date.now() - Number(sess._persistedStartedAt)) < 20 * 60 * 1000
+        );
+        if (sess.isGenerating && !window.activeHarnessRunId && !hasRecentPersistedRun) {
           sess.isGenerating = false;
           mutated = true;
         }
@@ -2338,6 +2430,83 @@ function saveChatSessionsToStorage() {
     localStorage.setItem("slm_chat_sessions", JSON.stringify(chatSessions));
   } catch (e) {
     console.error("Failed to save chat sessions to localStorage:", e);
+  }
+}
+
+async function _resumePersistedInFlightSessions() {
+  for (const sess of (chatSessions || [])) {
+    const rid = sess._persistedReqId;
+    const startedAt = Number(sess._persistedStartedAt || 0);
+    if (!rid || (window.activeHarnessRuns && window.activeHarnessRuns[rid])) continue;
+    if (!startedAt || (Date.now() - startedAt) > 20 * 60 * 1000) {
+      delete sess._persistedReqId;
+      delete sess._persistedStartedAt;
+      sess.isGenerating = false;
+      saveChatSessionsToStorage();
+      continue;
+    }
+    sess.isGenerating = true;
+    sess._activeReqId = rid;
+    if (currentSessionId === sess.id) {
+      renderCurrentSessionMessages();
+    }
+    (async (targetSess, resumeReqId) => {
+      try {
+        for (let attempt = 0; attempt < 900; attempt++) {
+          try {
+            const stResp = await fetch(getApiEndpoint(`/api/runs/${encodeURIComponent(resumeReqId)}/status`), { cache: "no-store" });
+            if (stResp.ok) {
+              const stData = await stResp.json();
+              if (Array.isArray(stData.thoughts) && stData.thoughts.length > 0) {
+                targetSess._liveThoughts = stData.thoughts.map(stripThoughtEmojis).filter(Boolean);
+              }
+              if (typeof stData.streamed_text === "string" && stData.streamed_text) {
+                targetSess._liveTokens = stData.streamed_text;
+              }
+              if (stData.status === "completed" || stData.status === "cancelled") {
+                const p = stData.payload || {};
+                targetSess.isGenerating = false;
+                delete targetSess._activeReqId;
+                delete targetSess._persistedReqId;
+                delete targetSess._persistedStartedAt;
+                delete targetSess._liveThoughts;
+                delete targetSess._liveTokens;
+                const respTxt = String(p.response || stData.streamed_text || "").trim();
+                if (respTxt) {
+                  targetSess.messages.push({
+                    role: "assistant",
+                    text: respTxt,
+                    routedAgent: formatHumanAgentName(p.routed_agent || "SLM Orchestrator"),
+                    thoughts: dedupeThoughtSteps(p.thoughts || stData.thoughts || []),
+                    timestamp: new Date().toISOString(),
+                    meta: {
+                      model_id: p.model_id || "",
+                      ttft_ms: p.ttft_ms || 0,
+                      tok_per_sec: p.tok_per_sec || 0
+                    }
+                  });
+                }
+                saveChatSessionsToStorage();
+                renderChatSessionList();
+                if (currentSessionId === targetSess.id) renderCurrentSessionMessages();
+                break;
+              } else if (stData.status === "error" || stData.status === "unknown" || stData.status === "interrupted") {
+                targetSess.isGenerating = false;
+                delete targetSess._activeReqId;
+                delete targetSess._persistedReqId;
+                delete targetSess._persistedStartedAt;
+                saveChatSessionsToStorage();
+                if (currentSessionId === targetSess.id) renderCurrentSessionMessages();
+                break;
+              }
+            }
+          } catch (resumeErr) {
+            if (!isTransientSleepOrNetworkError(resumeErr)) break;
+          }
+          await waitForScreenWakeOrDelay(800);
+        }
+      } catch (_) {}
+    })(sess, rid);
   }
 }
 
@@ -4592,9 +4761,10 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
       let response = null;
       let activeApiBase = "";
       let lastFetchErr = null;
-      for (let attempt = 0; attempt < 2 && !response; attempt++) {
+      for (let attempt = 0; attempt < 8 && !response; attempt++) {
         if (attempt > 0) {
-          await new Promise(r => setTimeout(r, 700));
+          const sleepDelay = (typeof document !== "undefined" && document.visibilityState === "hidden") ? 2000 : 850;
+          await waitForScreenWakeOrDelay(sleepDelay);
         }
         for (const ep of candidateEndpoints) {
           try {
@@ -4621,10 +4791,17 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
             lastFetchErr = fetchErr;
           }
         }
+        if (!response && lastFetchErr && !isTransientSleepOrNetworkError(lastFetchErr) && attempt >= 1) {
+          break;
+        }
       }
       if (!response) {
         throw lastFetchErr || new Error("Unable to connect to local SLMAgents server.");
       }
+
+      session._persistedReqId = reqId;
+      session._persistedStartedAt = Date.now();
+      saveChatSessionsToStorage();
 
       const resolveRunUrl = (path) => (activeApiBase ? `${activeApiBase}${path}` : getApiEndpoint(path));
       if (window.activeHarnessRuns[reqId]) {
@@ -4860,7 +5037,7 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
         } else if (data.type === "done" || data.type === "cancelled") {
           finalPayload = data;
         } else if (data.type === "error") {
-          throw new Error(data.error);
+          throw createBackendExecutionError(data.error);
         }
       };
 
@@ -4904,19 +5081,23 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
         window.removeEventListener("focus", _onWindowResume);
       }
       if (watchdogFatalError && !finalPayload) {
-        throw new Error(watchdogFatalError);
+        throw createBackendExecutionError(watchdogFatalError);
       }
       
-      // If window/tab change or proxy timeout interrupted the SSE stream while backend is still working, poll /api/runs/{reqId}/status cleanly
+      // If screen sleep, window/tab change, or proxy timeout interrupted the SSE stream while backend is still working, poll /api/runs/{reqId}/status cleanly
       const runStateEntry = window.activeHarnessRuns[reqId];
       const runWasForceQuit = () => Boolean(window.forceQuitTriggered || (runStateEntry && runStateEntry.forceQuit));
       if (!finalPayload && !runWasForceQuit()) {
         let lastProgressSignature = `${accumulatedThoughts.length}:${accumulatedTokens.length}:${accumulatedReasoning.length}`;
-        let maxPollAttempts = 1500; // Up to 10 minutes for heavy CPU multi-agent runs
+        let maxPollAttempts = 1500; // Up to 10+ minutes of active online polling (paused automatically during screen sleep!)
         for (let pollAttempt = 0; pollAttempt < maxPollAttempts && !finalPayload && !runWasForceQuit(); pollAttempt++) {
-          await new Promise(r => setTimeout(r, 400));
+          const isScreenSleepingOrOffline =
+            (typeof document !== "undefined" && document.visibilityState === "hidden") ||
+            (typeof navigator !== "undefined" && navigator.onLine === false);
+          await waitForScreenWakeOrDelay(isScreenSleepingOrOffline ? 1500 : 420);
+          if (runWasForceQuit() || finalPayload) break;
           try {
-            const stResp = await fetch(resolveRunUrl(`/api/runs/${encodeURIComponent(reqId)}/status`));
+            const stResp = await fetch(resolveRunUrl(`/api/runs/${encodeURIComponent(reqId)}/status`), { cache: "no-store" });
             if (stResp.ok) {
               const stData = await stResp.json();
               if (stData && Array.isArray(stData.thoughts)) {
@@ -4927,6 +5108,21 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
                   }
                 });
                 session._liveThoughts = [...accumulatedThoughts];
+                if (currentSessionId === targetSessionId && accumulatedThoughts.length > 0) {
+                  const activeRow = document.querySelector(`.typing-indicator-row[data-req-id="${reqId}"]`);
+                  if (activeRow) {
+                    const liveTitle = activeRow.querySelector(".live-thought-title");
+                    const stepCountEl = activeRow.querySelector(".live-engine-step-count");
+                    const latestTh = accumulatedThoughts[accumulatedThoughts.length - 1];
+                    if (liveTitle && latestTh) {
+                      const prevTh = latestTh.length > 68 ? `${latestTh.slice(0, 68)}...` : latestTh;
+                      liveTitle.textContent = `Thought Process · ${prevTh}`;
+                    }
+                    if (stepCountEl) {
+                      stepCountEl.textContent = `${accumulatedThoughts.length} ${accumulatedThoughts.length === 1 ? "step" : "steps"}`;
+                    }
+                  }
+                }
               }
               if (stData && typeof stData.reasoning === "string" && stData.reasoning.length > accumulatedReasoning.length) {
                 accumulatedReasoning = stData.reasoning;
@@ -4956,15 +5152,22 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
                 finalPayload = stData.payload;
                 break;
               } else if (stData && stData.status === "error") {
-                throw new Error(stData.error || "Execution error");
+                throw createBackendExecutionError(stData.error || "Execution error");
               } else if (stData && (stData.status === "interrupted" || (stData.status === "unknown" && pollAttempt > 5))) {
                 break;
               }
+            } else if (stResp.status >= 500) {
+              // Proxy / container waking up — do not burn poll attempts quickly
+              await waitForScreenWakeOrDelay(800);
             }
           } catch (pollErr) {
-            if (pollErr && pollErr.message && pollErr.message !== "Failed to fetch") {
-              throw pollErr;
+            if (isTransientSleepOrNetworkError(pollErr)) {
+              // Screen is in sleep mode or Wi-Fi is waking up: pause poll counter so the turn never aborts during sleep!
+              if (pollAttempt > 0) pollAttempt--;
+              await waitForScreenWakeOrDelay(1200);
+              continue;
             }
+            throw pollErr;
           }
         }
       }
@@ -5021,35 +5224,46 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
               window.activeHarnessReader = retryReader;
               const retryDecoder = new TextDecoder();
               streamBuffer = "";
-              while (true) {
-                const { done, value } = await retryReader.read();
-                if (value) {
-                  streamBuffer += retryDecoder.decode(value, { stream: !done });
-                  _consumeBufferedSseFrames(Boolean(done));
-                } else if (done) {
-                  streamBuffer += retryDecoder.decode(new Uint8Array(), { stream: false });
-                  _consumeBufferedSseFrames(true);
+              try {
+                while (true) {
+                  const { done, value } = await retryReader.read();
+                  if (value) {
+                    streamBuffer += retryDecoder.decode(value, { stream: !done });
+                    _consumeBufferedSseFrames(Boolean(done));
+                  } else if (done) {
+                    streamBuffer += retryDecoder.decode(new Uint8Array(), { stream: false });
+                    _consumeBufferedSseFrames(true);
+                  }
+                  if (done || finalPayload) break;
                 }
-                if (done || finalPayload) break;
+              } catch (retryReadErr) {
+                if (runWasForceQuit() || (retryReadErr && retryReadErr.name === "AbortError")) {
+                  throw retryReadErr;
+                }
               }
               if (!finalPayload && !runWasForceQuit()) {
                 for (let rp = 0; rp < 600 && !finalPayload && !runWasForceQuit(); rp++) {
-                  await new Promise(r => setTimeout(r, 400));
+                  await waitForScreenWakeOrDelay(420);
                   try {
-                    const stR = await fetch(resolveRunUrl(`/api/runs/${encodeURIComponent(retryReqId)}/status`));
+                    const stR = await fetch(resolveRunUrl(`/api/runs/${encodeURIComponent(retryReqId)}/status`), { cache: "no-store" });
                     if (stR.ok) {
                       const stD = await stR.json();
                       if (stD && (stD.status === "completed" || stD.status === "cancelled") && stD.payload) {
                         finalPayload = stD.payload;
                         break;
                       } else if (stD && stD.status === "error") {
-                        throw new Error(stD.error || "Execution error");
+                        throw createBackendExecutionError(stD.error || "Execution error");
                       } else if (stD && (stD.status === "interrupted" || (stD.status === "unknown" && rp > 6))) {
                         break;
                       }
                     }
                   } catch (rpErr) {
-                    if (rpErr && rpErr.message && rpErr.message !== "Failed to fetch") throw rpErr;
+                    if (isTransientSleepOrNetworkError(rpErr)) {
+                      if (rp > 0) rp--;
+                      await waitForScreenWakeOrDelay(1200);
+                      continue;
+                    }
+                    throw rpErr;
                   }
                 }
               }
@@ -5063,6 +5277,8 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
       clearInterval(timerInterval);
       const activeTargetSession = chatSessions.find(s => s.id === targetSessionId) || session;
       delete activeTargetSession._activeReqId;
+      delete activeTargetSession._persistedReqId;
+      delete activeTargetSession._persistedStartedAt;
       delete activeTargetSession._liveThoughts;
       delete activeTargetSession._liveTokens;
       delete activeTargetSession._liveReasoning;
@@ -5189,6 +5405,9 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
       if (remainingInFlight.length <= 1) {
         activeTargetSession.isGenerating = false;
       }
+      delete activeTargetSession._activeReqId;
+      delete activeTargetSession._persistedReqId;
+      delete activeTargetSession._persistedStartedAt;
 
       if (turnMeta.structured_output && turnMeta.structured_output.project_dir) {
         activeTargetSession._projectMeta = {
@@ -5256,6 +5475,9 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
       if (remainingInFlight.length <= 1) {
         activeTargetSession.isGenerating = false;
       }
+      delete activeTargetSession._activeReqId;
+      delete activeTargetSession._persistedReqId;
+      delete activeTargetSession._persistedStartedAt;
       const msgObj = isForceQuit
         ? {
             role: "assistant",
@@ -5773,6 +5995,11 @@ function submitCustomPlanConfirmation(originalQuery, inputId, btnEl, fallbackOpt
 window.submitCustomPlanConfirmation = submitCustomPlanConfirmation;
 
 function setHarnessStopButtonVisible(visible) {
+  if (visible) {
+    acquireSlmScreenWakeLock();
+  } else {
+    releaseSlmScreenWakeLock();
+  }
   const stopBtn = document.getElementById("chat-stop-btn");
   const sendBtn = document.getElementById("chat-send-btn");
   const formEl = document.getElementById("chat-input-form");

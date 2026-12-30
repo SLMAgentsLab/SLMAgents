@@ -79,6 +79,7 @@ from ..telemetry import get_trace_store, run_doctor
 _RUN_STATE_CACHE: Dict[str, Dict[str, Any]] = {}
 _RUN_STATE_DISK_LOCK = threading.Lock()
 _SESSION_EXEC_LOCKS: Dict[str, threading.Lock] = {}
+_ACTIVE_SESSION_RUNS: Dict[str, str] = {}
 _SESSION_EXEC_LOCKS_GUARD = threading.Lock()
 
 
@@ -617,6 +618,7 @@ def build_harness_chat_streaming_response(
     bus = get_event_bus()
     ev_queue = bus.subscribe_run_queue(run_id)
     worker_done = threading.Event()
+    worker_acquired = threading.Event()
     outcome_box: Dict[str, Any] = {}
     recorded_thoughts: List[str] = []
     recorded_tokens: List[str] = []
@@ -692,6 +694,14 @@ def build_harness_chat_streaming_response(
         acquired = False
         try:
             if not sess_lock.acquire(blocking=False):
+                # Preempt immediately if the previous run in this session lost its SSE subscriber (orphaned run)
+                with _SESSION_EXEC_LOCKS_GUARD:
+                    prev_rid = _ACTIVE_SESSION_RUNS.get(sid)
+                if prev_rid and prev_rid != run_id and not bus.has_run_subscribers(prev_rid):
+                    cancels.cancel(prev_rid, reason="Superseded by new user request after disconnect")
+                    acquired = sess_lock.acquire(timeout=1.5)
+
+            if not acquired and not sess_lock.acquire(blocking=False):
                 bus.emit(
                     EventType.STEP_STARTED,
                     run_id,
@@ -699,6 +709,7 @@ def build_harness_chat_streaming_response(
                     agent=pinned or "SLMOrchestrator",
                     message="On hold — waiting cleanly for the active request in this session to finish first...",
                 )
+                hold_t0 = time.monotonic()
                 while not acquired:
                     if pre_ctok.is_cancelled:
                         cancel_reason = pre_ctok.reason or "Cancelled while queued on hold"
@@ -733,9 +744,21 @@ def build_harness_chat_streaming_response(
                             persist_disk=True,
                         )
                         return
-                    acquired = sess_lock.acquire(timeout=0.12)
+                    with _SESSION_EXEC_LOCKS_GUARD:
+                        prev_rid_now = _ACTIVE_SESSION_RUNS.get(sid)
+                    if (
+                        prev_rid_now
+                        and prev_rid_now != run_id
+                        and (not bus.has_run_subscribers(prev_rid_now) or (time.monotonic() - hold_t0) >= 15.0)
+                    ):
+                        cancels.cancel(prev_rid_now, reason="Superseded by newer active user turn")
+                    acquired = sess_lock.acquire(timeout=0.15)
             else:
                 acquired = True
+
+            with _SESSION_EXEC_LOCKS_GUARD:
+                _ACTIVE_SESSION_RUNS[sid] = run_id
+            worker_acquired.set()
 
             if pre_ctok.is_cancelled:
                 cancel_reason = pre_ctok.reason or "Cancelled by user"
@@ -851,6 +874,9 @@ def build_harness_chat_streaming_response(
             )
         finally:
             if acquired:
+                with _SESSION_EXEC_LOCKS_GUARD:
+                    if _ACTIVE_SESSION_RUNS.get(sid) == run_id:
+                        _ACTIVE_SESSION_RUNS.pop(sid, None)
                 try:
                     sess_lock.release()
                 except Exception:
@@ -1214,7 +1240,7 @@ def build_harness_chat_streaming_response(
                 now_mono = time.monotonic()
                 elapsed_s = now_mono - turn_t0_mono
                 # Stream transparent CPU delay Thought Process milestones whenever prefill/model-load/reasoning takes >2.4s before tokens arrive
-                if not streamed_text_parts and not drained:
+                if worker_acquired.is_set() and not streamed_text_parts and not drained:
                     delay_msg = ""
                     if elapsed_s >= 2.4 and 1 not in delay_notice_stages_emitted:
                         delay_notice_stages_emitted.add(1)
