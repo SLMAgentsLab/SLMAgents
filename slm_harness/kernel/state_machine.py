@@ -3862,6 +3862,7 @@ class TurnStateMachine:
                 r"blank|empty|white\s*screen|black\s*screen|devtools|console|error|bug|broken|issue|crash|freeze|"
                 r"fail(?:ed|ing)?|verification|polish|fix|improve|update|redesign|layout|responsive|"
                 r"button|chart|table|form|not\s+working|doesn'?t\s+work|doesnt\s+work|isn'?t\s+working|still|"
+                r"check\s+this|look\s+at\s+this|see\s+this|not\s+(?:that\s+)?(?:good|great|nice)|ugly|messy|plain|"
                 r"not\s+support(?:ed|ing)?|not\s+allow(?:ed|ing)?|in\s+the\s+app|see\s+the\s+problem)\b",
                 q_low,
             )

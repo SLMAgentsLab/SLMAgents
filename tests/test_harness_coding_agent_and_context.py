@@ -1161,7 +1161,7 @@ class TestHarnessCodingAgentAndContext(unittest.TestCase):
             )
         self.assertEqual(len(captured_prompts), 1)
         self.assertNotIn("Amortization Calculator", captured_prompts[0])
-        self.assertIn("interactive Form", captured_prompts[0])
+        self.assertIn("Form Card", captured_prompts[0])
         self.assertTrue(res.structured_output.get("open_canvas"))
 
         # Verify bounded preemption / lock rotation when an older worker in the same session is wedged
@@ -1218,6 +1218,100 @@ class TestHarnessCodingAgentAndContext(unittest.TestCase):
         self.assertNotIn("On hold", joined2)
         self.assertIn(f"Completed {wid2}", joined2)
         self.assertLess(elapsed_new, 3.2, f"New turn took {elapsed_new:.2f}s behind wedged worker (expected <3.2s)")
+
+    def test_20_zero_loophole_xray_diagnostics_and_no_zero_diff_lie(self) -> None:
+        """
+        Verifies the Zero-Loophole UI X-Ray Critic & Truthful Diff Recovery:
+          1. Broken form HTML with duplicate <h1>, duplicate <label>, unstyled email/tel/number boxes,
+             missing Submit <button>, and missing <script> FAILS audit_and_simulate_web_ui (never false-passes 85/100).
+          2. 'check this' / 'ui is not that great' diagnoses all root causes, recovers if Pass 1 returns 0 diff,
+             deduplicates <h1>, injects data-slm-ui-foundation, aligns submit-btn/statusMsg IDs, and NEVER claims
+             'Fixed & Updated (+0 / -0 lines)'.
+        """
+        import tempfile
+        from unittest.mock import patch
+
+        from slm_harness.tools.agentic_architect import AgenticSoftwareArchitect
+        from slm_harness.verifiers.ui_design_critic import (
+            audit_and_simulate_web_ui,
+            deterministic_polish_and_hoist_html,
+        )
+
+        broken_html = (
+            "<!DOCTYPE html><html><head><title>Home Loan Application</title>"
+            "<style>body{font-family:sans-serif;background:#f8fafc}"
+            "input[type='text'],select{width:100%;padding:8px}</style></head><body>"
+            "<div class='container'>"
+            "<h1>Home Loan Application</h1><label>Full Name</label><input type='text' value=''>"
+            "<h1>Home Loan Application</h1><label>Full Name</label><input type='text' value=''>"
+            "<label>Email Address</label><input type='email' value=''>"
+            "<label>Phone Number</label><input type='tel' value=''>"
+            "<label>Loan Amount ($)</label><input type='number' value=''>"
+            "<p>Total Amount Due:</p></div></body></html>"
+        )
+        rep = audit_and_simulate_web_ui(broken_html, "Home Loan Form App build a home loan application form")
+        self.assertFalse(rep.passed)
+        self.assertLess(rep.design_score, 40)
+        joined_defects = "\n".join(rep.critical_defects)
+        self.assertIn("Duplicate <h1>", joined_defects)
+        self.assertIn("Duplicate form field label", joined_defects)
+        self.assertIn("Inconsistent input CSS", joined_defects)
+        self.assertIn("zero Submit or Action <button>", joined_defects)
+        self.assertIn("zero <script>", joined_defects)
+
+        # Deterministic polish deduplicates repeated <h1>, injects studio UI foundation, and aligns unambiguous submit-btn
+        sample_missing_btn_id = (
+            "<!DOCTYPE html><html><head><style>:root{--bg:#f8fafc;--text:#0f172a}body{background:var(--bg);color:var(--text)}</style></head>"
+            "<body><main class='card'><h1>Loan Form</h1><h1>Loan Form</h1>"
+            "<form><label for='nm'>Full Name</label><input id='nm' type='text' value=''>"
+            "<label for='em'>Email</label><input id='em' type='email' value=''>"
+            "<button type='submit'>Submit</button></form></main>"
+            "<script>function handle(e){if(e)e.preventDefault();document.getElementById('submit-btn').textContent='Sent';"
+            "document.getElementById('statusMsg').textContent='Submitted';}"
+            "document.querySelector('form').addEventListener('submit',handle);</script></body></html>"
+        )
+        polished = deterministic_polish_and_hoist_html(sample_missing_btn_id)
+        self.assertEqual(polished.lower().count("<h1"), 1)
+        self.assertIn("data-slm-ui-foundation", polished)
+        self.assertIn('id="submit-btn"', polished)
+        self.assertIn('id="statusMsg"', polished)
+        rep_pol = audit_and_simulate_web_ui(polished, "Loan Form")
+        self.assertTrue(rep_pol.passed, f"Expected polished HTML to pass cleanly, got: {rep_pol.critical_defects}")
+
+        # Verify No-Op recovery when Pass 1 fails/returns broken_html unchanged on "check this"
+        with tempfile.TemporaryDirectory(prefix="slm_test20_") as pdir:
+            with open(os.path.join(pdir, "index.html"), "w", encoding="utf-8") as f:
+                f.write(broken_html)
+            with open(os.path.join(pdir, ".slm_project_spec.json"), "w", encoding="utf-8") as sf:
+                json.dump(
+                    {
+                        "project_name": "Home Loan Form App",
+                        "project_slug": "home_loan_form_app",
+                        "original_goal": "build a home loan application form",
+                    },
+                    sf,
+                )
+            arch = AgenticSoftwareArchitect()
+            calls = {"n": 0}
+
+            def _mock_slm(*, system_prompt: str, user_prompt: str, **kwargs):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    # Simulate Pass 1 failing to return valid HTML (which previously reverted to before_html & lied +0/-0!)
+                    return "I checked the file.", "qwen3.5-0.8b-gguf", "gguf"
+                return (f"```html\n{sample_missing_btn_id}\n```", "qwen3.5-0.8b-gguf", "gguf")
+
+            with patch.object(arch, "_call_slm_text", side_effect=_mock_slm):
+                _, edit_res = arch.apply_iterative_slm_modification(
+                    project_dir=pdir,
+                    edit_instruction="check this",
+                    session_id="sess_t20",
+                    run_id="run_t20",
+                )
+            self.assertGreaterEqual(calls["n"], 2, "Must trigger No-Op recovery pass when Pass 1 produces 0 diff on broken HTML")
+            self.assertNotIn("+0` / `-0`", edit_res.markdown_response)
+            self.assertIn("Root Causes Identified", edit_res.markdown_response)
+            self.assertTrue(edit_res.structured_output.get("test_passed"))
 
 
 if __name__ == "__main__":

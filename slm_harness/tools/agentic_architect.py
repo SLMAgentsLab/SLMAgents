@@ -190,16 +190,17 @@ _ACTIVE_PROJECT_FOLLOWUP_EDIT_RE = re.compile(
 
 _UI_SELF_IMPROVE_RE = re.compile(
     r"\b(?:check|inspect|audit|verify|review|evaluate|test|fix|improve|polish|refine|self[\s\-]*improve)\b"
-    r".*\b(?:ui|u\.i\.|interface|layout|canvas|preview|frontend|design|visuals?|styling|css|appearance|responsiveness)\b",
+    r".*\b(?:ui|u\.i\.|interface|layout|canvas|preview|frontend|design|visuals?|styling|css|appearance|responsiveness)\b"
+    r"|\b(?:ui|u\.i\.|design|layout|styling|appearance)\s+(?:is\s+|looks?\s+)?(?:not\s+(?:that\s+|very\s+|so\s+)?(?:good|great|nice|clean|polished)|bad|ugly|plain|messy|poor|rough|broken)\b",
     re.IGNORECASE | re.DOTALL,
 )
 
 _DESIGN_UPGRADE_INTENT_RE = re.compile(
     r"\b(?:improve|redesign|restyle|polish|refine|enhance|upgrade|modernize|beautify|make\s+(?:it|this|the\s+(?:ui|design|app|page|layout))\s+(?:look\s+)?(?:better|cleaner|prettier|modern|sleek|nicer|professional|polished)|"
     r"better\s+(?:ui|design|layout|styling|look|visuals?)|"
-    r"(?:ui|u\.i\.|design|layout|page|look|appearance)\s+(?:is\s+)?(?:not\s+good|bad|ugly|plain|boring|cluttered|basic|messy|poor|rough|dated|horrible)|"
+    r"(?:ui|u\.i\.|design|layout|page|look|appearance)\s+(?:is\s+|looks?\s+)?(?:not\s+(?:that\s+|very\s+|so\s+)?(?:good|great|nice|clean|polished)|bad|ugly|plain|boring|cluttered|basic|messy|poor|rough|dated|horrible)|"
     r"looks?\s+(?:bad|ugly|plain|boring|cluttered|basic|messy|broken|dated|rough)|"
-    r"not\s+good(?:\s+enough)?)\b",
+    r"not\s+(?:that\s+|very\s+)?(?:good|great)(?:\s+enough)?)\b",
     re.IGNORECASE,
 )
 
@@ -6527,27 +6528,108 @@ process.stdout.write(JSON.stringify({ issues }));
             self._step_callback = step_callback
 
         try:
+            from ..verifiers.ui_design_critic import (
+                DESIGN_SYSTEM_PROMPT_ADDON,
+                audit_and_simulate_web_ui,
+                deterministic_polish_and_hoist_html,
+            )
+
             before_html = existing_files.get("index.html", "")
-            domain_hint = f"{proj_name} {clean_inst}"
-            is_loan_calc = bool(re.search(r"\b(?:loan|mortgage|emi|amortiz)\b", domain_hint, re.IGNORECASE))
-            _emit("slm_code_interpreter", f"Inspecting `index.html` ({before_html.count(chr(10)) + 1} lines) in `{project_dir}` for root causes...")
-            found_issues = self._diagnose_standalone_web_ui_issues(before_html, strict_layout=not is_loan_calc, project_hint=domain_hint)
+            _, saved_spec_local, _, _, _ = self._load_project_spec_context(project_dir, state)
+            orig_goal = str(
+                saved_spec_local.get("original_goal")
+                or (state or {}).get("original_goal")
+                or (curated_spec.get("confirmed_requirements") or [""])[0]
+                or proj_name
+            ).strip()
+            domain_hint = f"{proj_name} {orig_goal} {clean_inst}".strip()
+            is_form_app = bool(
+                re.search(
+                    r"\b(?:application\s+form|intake\s+form|registration\s+form|contact\s+form|signup\s+form|"
+                    r"booking\s+form|feedback\s+form|survey(?:\s+form)?|questionnaire|form)\b",
+                    domain_hint,
+                    re.IGNORECASE,
+                )
+            )
+            is_loan_calc = bool(
+                not is_form_app
+                and re.search(r"\b(?:loan|mortgage|emi|amortiz)\b", domain_hint, re.IGNORECASE)
+            )
+
+            _emit("slm_code_interpreter", f"Running DOM, CSS, runtime & visual X-Ray diagnostics on `index.html` ({before_html.count(chr(10)) + 1} lines)...")
+            # Strip previously injected foundation tag during raw author CSS audit so unstyled typed-input bugs are surfaced honestly
+            raw_author_html = re.sub(
+                r"<style\b[^>]*\bdata-slm-ui-foundation\b[^>]*>[\s\S]*?</style>\s*",
+                "",
+                before_html,
+                flags=re.IGNORECASE,
+            )
+            found_issues: List[str] = list(
+                self._diagnose_standalone_web_ui_issues(raw_author_html, strict_layout=not is_loan_calc, project_hint=domain_hint)
+            )
+            pre_ui_crit = audit_and_simulate_web_ui(raw_author_html, project_hint=domain_hint)
+            for cd in pre_ui_crit.critical_defects:
+                if cd not in found_issues:
+                    found_issues.append(cd)
+            for ds in pre_ui_crit.design_suggestions:
+                if (_DESIGN_UPGRADE_INTENT_RE.search(clean_inst or "") or len(clean_inst.split()) <= 4) and ds not in found_issues:
+                    found_issues.append(f"UI Craft Gap: {ds}")
+
+            # Cross-check attached screenshot OCR / VLM observations for clipped placeholders, raw file buttons, or repeated headings
+            for obs in (canvas_observations or []):
+                obs_low = str(obs or "").lower()
+                if "no file chosen" in obs_low or "choose file" in obs_low:
+                    msg_f = "Unstyled browser-native `<input type='file'>` detected in screenshot — style file input as a clean modern upload field."
+                    if msg_f not in found_issues:
+                        found_issues.append(msg_f)
+                if re.search(r"enter your [a-z]+ (?:addres|numb|amou)\b", obs_low):
+                    msg_c = "Clipped narrow input boxes detected in screenshot (`email`/`tel`/`number` inputs rendered at ~120px width instead of `width: 100%`)."
+                    if msg_c not in found_issues:
+                        found_issues.append(msg_c)
+
+            is_terse_debug_or_ui_critique = bool(
+                re.match(
+                    r"^\s*(?:check(?:\s+this|\s+it|\s+the\s+ui)?|look(?:\s+at\s+this)?|see\s+this|debug(?:\s+this|\s+it)?|"
+                    r"fix(?:\s+this|\s+it|\s+all|\s+issues?|\s+bugs?)?|what(?:'s|\s+is)\s+wrong|resolve(?:\s+this|\s+it)?)\s*[.!?]*$",
+                    clean_inst,
+                    re.IGNORECASE,
+                )
+                or _DESIGN_UPGRADE_INTENT_RE.search(clean_inst or "")
+                or _UI_SELF_IMPROVE_RE.search(clean_inst or "")
+            )
+
             if found_issues:
-                _emit("slm_code_interpreter", f"Identified {len(found_issues)} root-cause issue(s) in `index.html` — synthesizing targeted fix...")
+                _emit("slm_code_interpreter", f"Identified {len(found_issues)} root-cause UI/DOM/JS issue(s) in `index.html` — synthesizing verified fix...")
             else:
                 _emit("slm_code_interpreter", f"Applying requested update to `index.html` in `{project_dir}`...")
+
+            # Architect -> Editor Diagnosis Synthesis: turn terse "check this" / "ui is not that great" into an explicit repair specification
+            effective_edit_brief = clean_inst
+            if is_terse_debug_or_ui_critique:
+                if found_issues:
+                    effective_edit_brief = (
+                        f"Fix all {len(found_issues)} diagnosed root causes and upgrade the UI of '{proj_name}' ({orig_goal}) into a cohesive, modern studio card: "
+                        "remove any duplicate headings/fields, style ALL input types (`text`, `email`, `tel`, `number`, `date`, `file`, `select`, `textarea`) uniformly at `width: 100%`, "
+                        "arrange paired fields in a responsive 2-column `.grid-2` layout, include a live summary/estimate preview bar, and wire a working Submit button + `<script>` validation & confirmation card."
+                    )
+                else:
+                    effective_edit_brief = (
+                        f"Redesign and elevate the visual craft, responsive 2-column grid layout, typography, interactive summary feedback, and form/control polish of '{proj_name}' ({orig_goal}) while preserving all domain functionality."
+                    )
 
             # Deduplicate runaway repeated lines in `before_html` before feeding as prompt context so context stays crisp
             compact_lines: List[str] = []
             seen_recent: List[str] = []
             for raw_ln in before_html.splitlines():
+                if "data-slm-ui-foundation" in raw_ln:
+                    continue
                 norm_ln = raw_ln.strip()
                 if len(norm_ln) > 10 and seen_recent[-12:].count(norm_ln) >= 2:
                     continue
                 compact_lines.append(raw_ln)
                 if norm_ln:
                     seen_recent.append(norm_ln)
-            prompt_html_ctx = "\n".join(compact_lines)[:3400]
+            prompt_html_ctx = "\n".join(compact_lines)[:3000]
 
             obs_note = (
                 "\nAttached Screenshot / Visual Observations:\n" + "\n".join(f"- {o}" for o in (canvas_observations or []) if o)
@@ -6555,13 +6637,14 @@ process.stdout.write(JSON.stringify({ issues }));
                 else ""
             )
             issues_note = (
-                "\nDetected Root-Cause Bugs in Current `index.html` (MUST FIX ALL):\n" + "\n".join(f"- {e}" for e in found_issues)
+                "\nDiagnosed Root-Cause Bugs in Current `index.html` (MUST RESOLVE EVERY ITEM):\n" + "\n".join(f"- {e}" for e in found_issues)
                 if found_issues
                 else ""
             )
             is_calc = (
                 ("calculat" in proj_name.lower() or "calculat" in before_html.lower() or "appendnumber" in before_html.lower())
                 and not is_loan_calc
+                and not is_form_app
                 and not re.search(r"\b(?:loan|mortgage|emi|bmi|tip|tax|interest)\b", domain_hint, re.IGNORECASE)
             )
             calc_hint = (
@@ -6574,91 +6657,219 @@ process.stdout.write(JSON.stringify({ issues }));
                     "define `appendNumber(n)`, `appendOperator(op)`, `clearDisplay()`, and `calculate()` at TOP-LEVEL global `<script>` scope (NEVER inside `DOMContentLoaded`), "
                     "update the display `<div>` via `.textContent` (NEVER `.value`), and compute real `+`, `-`, `*`, `/` arithmetic (NEVER `parseFloat(a+op+b)`)."
                     if is_calc
-                    else ""
+                    else (
+                        " Structure as ONE `<main class=\"card\">` with `<span class=\"badge\">...</span>`, ONE `<h1>` heading (NEVER repeat `<h1>`), `<p class=\"subtitle\">...</p>`, "
+                        "2-column `.grid-2` field groups where ALL `<input>` types (`text`, `email`, `tel`, `number`, `file`), `<select>`, and `<textarea>` share `width: 100%`, "
+                        "a live interactive summary/estimate bar updating `oninput`, a primary `<button type=\"submit\">` CTA, and `<div id=\"statusMsg\"></div>` updated via `.textContent` in `<script>`."
+                        if is_form_app
+                        else ""
+                    )
                 )
             )
 
-            sys_prompt = (
-                "You are a Senior Frontend Debugger & UI Engineer (GitHub Copilot Agent style). "
-                "Fix the bugs and implement the user's request in ONE complete, self-contained `index.html` "
-                "(concise `<style>` with every `var(--...)` defined in `:root`, clean `<body>`, and complete bug-free `<script>` ending with `</script></body></html>`). "
-                "Every `onclick` function called in HTML MUST be defined at TOP-LEVEL global scope in `<script>` (do NOT wrap handler functions inside `DOMContentLoaded`), "
-                "every `getElementById` MUST match an HTML `id`, non-input `<div>`/`<span>` displays MUST use `.textContent` (not `.value`), "
-                "and `<script>` MUST have zero syntax errors and zero repeated `else if` blocks. "
-                + calc_hint
-                + " Output ONLY the complete HTML inside a ```html ... ``` block."
+            constrained = self._is_constrained_cpu()
+            if constrained:
+                sys_prompt = (
+                    "You are a Principal Frontend Debugger & UI Product Designer. Output ONE complete, self-contained `index.html` inside ```html ... ``` (ZERO external CDNs). "
+                    "CSS BUDGET: Define `:root{--bg:#f1f5f9;--surface:#ffffff;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--accent:#2563eb}` and write EVERY CSS selector on ONE single line (max 14 CSS lines, style `input:not([type=checkbox]):not([type=radio]),select,textarea{width:100%;...}` uniformly, include `.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}`, NO CSS comments, close `</style>` immediately). "
+                    "HTML & JS RULES: Render ONE `<main class=\"card\">` with ONE `<h1>`, keep initial inputs empty (`value=\"\"`), define EVERY `onclick`/`onsubmit`/`oninput` handler at TOP-LEVEL `<script>` scope, match every `getElementById` to an existing HTML `id`, and update `<div>`/`<span>` via `.textContent` before `</body></html>`."
+                    + calc_hint
+                )
+            else:
+                sys_prompt = (
+                    "You are a Senior Frontend Debugger & UI Product Designer. "
+                    "Fix all diagnosed bugs and implement the user's request in ONE complete, modern, self-contained `index.html` "
+                    "(concise `<style>` with every `var(--...)` defined in `:root`, uniform styling across ALL `<input>` types + `<select>` + `<textarea>`, responsive `.grid-2` layout, clean `<body>` with ONE `<h1>`, and complete bug-free `<script>` ending with `</script></body></html>`). "
+                    + DESIGN_SYSTEM_PROMPT_ADDON
+                    + calc_hint
+                    + " Output ONLY the complete HTML inside a ```html ... ``` block."
+                )
+
+            # When current HTML is structurally broken (>=2 defects like duplicate headings / missing script / missing submit button)
+            # and user asked to debug/check/improve UI, avoid anchoring a 0.8B model on corrupted duplicate markup!
+            severely_corrupted = len(found_issues) >= 2 and is_terse_debug_or_ui_critique
+            html_ref_block = (
+                f"Original Goal: {orig_goal}\nExisting HTML reference (corrupted — replace cleanly without duplicating sections):\n```html\n{prompt_html_ctx[:1400]}\n```\n\n"
+                if severely_corrupted
+                else f"Original Goal: {orig_goal}\nCurrent `index.html`:\n```html\n{prompt_html_ctx}\n```\n\n"
             )
             user_prompt = (
                 f"Project: {proj_name}\n"
-                f"User Request / Bug Report: {clean_inst}\n"
+                f"User Request: {clean_inst}\n"
+                f"Engineering Action Plan: {effective_edit_brief}\n"
                 f"{issues_note}{obs_note}\n\n"
-                f"Current `index.html`:\n```html\n{prompt_html_ctx}\n```\n\n"
-                "Write the corrected, complete `index.html` now:"
+                f"{html_ref_block}"
+                "Write the corrected, complete `index.html` (ending with `</script></body></html>`) now:"
             )
 
-            constrained = self._is_constrained_cpu()
+            def _extract_and_complete_draft(raw_draft: str) -> str:
+                pmap = parse_slm_file_blocks(raw_draft)
+                cand_h = pmap.get("index.html") or ""
+                if not cand_h:
+                    unw = _unwrap_code_fence(raw_draft)
+                    if any(t in unw.lower() for t in ("<html", "<!doctype", "<body", "<head")):
+                        cand_h = unw.strip() + "\n"
+                    elif "<html" in raw_draft.lower() or "<!doctype" in raw_draft.lower():
+                        si = raw_draft.lower().find("<!doctype")
+                        if si < 0:
+                            si = raw_draft.lower().find("<html")
+                        cand_h = raw_draft[si:].strip() + "\n"
+                if not cand_h.strip():
+                    return ""
+                low_c = cand_h.lower()
+                needs_tail = (
+                    "</html>" not in low_c
+                    or "</body>" not in low_c
+                    or "<script" not in low_c
+                    or low_c.rfind("<script") > low_c.rfind("</script>")
+                )
+                if needs_tail:
+                    self._active_synth_label = f"Completing {proj_name} (`index.html`)"
+                    tail_raw, _, _ = self._call_slm_text(
+                        system_prompt=(
+                            "Continue the truncated HTML file cleanly from the exact cutoff all the way through `</script></body></html>`, "
+                            "including the Submit `<button>` (if not yet emitted) and top-level `<script>` handlers matching existing HTML `id`s. "
+                            "Do NOT repeat `<h1>` or earlier fields. Output ONLY the remaining lines."
+                        ),
+                        user_prompt=f"Complete from here to `</body></html>`:\n```html\n{cand_h[-1150:]}\n```",
+                        role="primary",
+                        reasoning_effort=reasoning_effort,
+                        max_tokens=560,
+                        temperature=0.1,
+                    )
+                    tail_clean = _unwrap_code_fence(tail_raw).strip()
+                    if tail_clean:
+                        if low_c.rfind("<script") > low_c.rfind("</script>"):
+                            tail_clean = re.sub(r"^\s*<script\b[^>]*>\s*", "", tail_clean, flags=re.IGNORECASE)
+                        t_low = tail_clean.lower()
+                        if (t_low.startswith("<!doctype") or t_low.startswith("<html")) and "<body" in t_low:
+                            cand_h = tail_clean
+                        elif "<body" in t_low and "<body" in low_c:
+                            cand_h = cand_h[: low_c.find("<body")] + tail_clean[t_low.find("<body") :]
+                        elif "<h1" in t_low and "<h1" in low_c and t_low.find("<h1") < 180:
+                            cand_h = cand_h[: low_c.find("<h1")] + tail_clean[t_low.find("<h1") :]
+                        else:
+                            cand_h = merge_continuation_text(cand_h, tail_clean)
+                return cand_h
+
             self._active_synth_label = f"Fixing `index.html` in {proj_name}"
             raw_out, model_id, backend = self._call_slm_text(
                 system_prompt=sys_prompt,
                 user_prompt=user_prompt,
                 role="primary",
                 reasoning_effort=reasoning_effort,
-                max_tokens=1650 if constrained else 2200,
-                temperature=0.12,
+                max_tokens=1350 if constrained else 2200,
+                temperature=0.15,
             )
 
-            parsed_map = parse_slm_file_blocks(raw_out)
-            new_html = parsed_map.get("index.html") or ""
-            if not new_html:
-                unwrapped = _unwrap_code_fence(raw_out)
-                if "<html" in unwrapped.lower() or "<!doctype" in unwrapped.lower() or "<body" in unwrapped.lower():
-                    new_html = unwrapped.strip() + "\n"
-                elif "<html" in raw_out.lower() or "<!doctype" in raw_out.lower():
-                    st_i = raw_out.lower().find("<!doctype")
-                    if st_i < 0:
-                        st_i = raw_out.lower().find("<html")
-                    new_html = raw_out[st_i:].strip() + "\n"
-
-            from ..verifiers.ui_design_critic import (
-                audit_and_simulate_web_ui,
-                deterministic_polish_and_hoist_html,
-            )
-
+            new_html = _extract_and_complete_draft(raw_out)
             if not new_html.strip() or "<body" not in new_html.lower():
                 new_html = deterministic_polish_and_hoist_html(self._heal_standalone_web_ui_deterministically(before_html))
             else:
                 new_html = deterministic_polish_and_hoist_html(self._heal_standalone_web_ui_deterministically(new_html))
 
-            ui_crit = audit_and_simulate_web_ui(new_html, project_hint=domain_hint)
-            after_issues = list(self._diagnose_standalone_web_ui_issues(new_html, strict_layout=False, project_hint=domain_hint))
-            for cd in ui_crit.critical_defects:
-                if cd not in after_issues:
-                    after_issues.append(cd)
-            if after_issues:
-                _emit("slm_code_interpreter", f"Running 1 surgical verification repair pass on `index.html` ({len(after_issues)} remaining check)...")
-                self._active_synth_label = f"Verifying & repairing `index.html`"
-                fix2, m2, b2 = self._call_slm_text(
+            # No-Op Failure Recovery: NEVER accept a 0-diff edit when defects were found or an edit/upgrade was requested!
+            if new_html.strip() == before_html.strip() and (found_issues or not is_terse_debug_or_ui_critique or _DESIGN_UPGRADE_INTENT_RE.search(clean_inst or "")):
+                _emit("slm_code_interpreter", f"Initial pass produced 0 diff lines — running clean studio re-synthesis for `{proj_name}`...")
+                self._active_synth_label = f"Re-synthesizing clean `index.html` for {proj_name}"
+                retry_out, m_ret, b_ret = self._call_slm_text(
                     system_prompt=sys_prompt,
                     user_prompt=(
-                        "Fix these remaining issues and output the complete valid `index.html` inside ```html ... ```:\n- "
-                        + "\n- ".join(after_issues)
-                        + f"\n\nDraft HTML:\n```html\n{new_html[:5200]}\n```"
+                        f"Build a clean, complete, bug-free `index.html` for: {orig_goal}\n"
+                        f"User Refinement: {effective_edit_brief}\n"
+                        f"{issues_note}\n"
+                        "Write the complete standalone `index.html` ending with `</script></body></html>`:"
                     ),
                     role="primary",
                     reasoning_effort=reasoning_effort,
-                    max_tokens=1650 if constrained else 2200,
-                    temperature=0.08,
+                    max_tokens=1350 if constrained else 2200,
+                    temperature=0.2,
                 )
-                if m2:
-                    model_id = m2
-                if b2:
-                    backend = b2
-                cand2 = parse_slm_file_blocks(fix2).get("index.html") or _unwrap_code_fence(fix2)
-                if cand2 and "<body" in cand2.lower():
-                    cand2 = deterministic_polish_and_hoist_html(self._heal_standalone_web_ui_deterministically(cand2.strip() + "\n"))
-                    if len(self._diagnose_standalone_web_ui_issues(cand2, strict_layout=False, project_hint=domain_hint)) <= len(after_issues):
-                        new_html = cand2
-                after_issues = self._diagnose_standalone_web_ui_issues(new_html, strict_layout=False, project_hint=domain_hint)
+                if m_ret:
+                    model_id = m_ret
+                if b_ret:
+                    backend = b_ret
+                cand_retry = _extract_and_complete_draft(retry_out)
+                if cand_retry.strip() and "<body" in cand_retry.lower():
+                    new_html = deterministic_polish_and_hoist_html(self._heal_standalone_web_ui_deterministically(cand_retry))
+
+            def _collect_all_after_issues(doc_h: str) -> List[str]:
+                uc = audit_and_simulate_web_ui(doc_h, project_hint=domain_hint)
+                ai = list(self._diagnose_standalone_web_ui_issues(doc_h, strict_layout=False, project_hint=domain_hint))
+                for cd in uc.critical_defects:
+                    if cd not in ai:
+                        ai.append(cd)
+                return ai
+
+            after_issues = _collect_all_after_issues(new_html)
+            if after_issues:
+                _emit("slm_code_interpreter", f"Running 1 surgical verification repair pass on `index.html` ({len(after_issues)} remaining check)...")
+                err_low = " ".join(after_issues).lower()
+                js_only_err = (
+                    "<body" in new_html.lower()
+                    and "</body>" in new_html.lower()
+                    and "duplicate" not in err_low
+                    and "missing a submit" not in err_low
+                    and "zero submit" not in err_low
+                    and any(k in err_low for k in ("undefined global function", "syntaxerror", "referenceerror", "typeerror", "getelementbyid", "zero <script>"))
+                )
+                if js_only_err:
+                    body_no_sc = re.sub(r"<script\b[^>]*>[\s\S]*?</script>", "", new_html, flags=re.IGNORECASE)
+                    body_exc = body_no_sc[max(0, body_no_sc.lower().find("<body")) :][:2600]
+                    self._active_synth_label = f"Repairing `<script>` in {proj_name}"
+                    sc_fix, m2, b2 = self._call_slm_text(
+                        system_prompt=(
+                            "Output ONLY ONE complete, valid `<script>...</script>` block (under 55 lines) resolving every listed issue. "
+                            "Define EVERY `onclick`/`onsubmit`/`oninput` handler at TOP-LEVEL global scope, match ONLY `id`s present in the HTML below, "
+                            "prevent form reload with `if (event && event.preventDefault) event.preventDefault()`, and update visible output via `.textContent`."
+                        ),
+                        user_prompt="Issues to fix:\n- " + "\n- ".join(after_issues) + f"\n\nHTML `<body>`:\n```html\n{body_exc}\n```\n\nOutput ONLY `<script>...</script>`:",
+                        role="primary",
+                        reasoning_effort=reasoning_effort,
+                        max_tokens=520,
+                        temperature=0.1,
+                    )
+                    if m2:
+                        model_id = m2
+                    if b2:
+                        backend = b2
+                    sc_u = _unwrap_code_fence(sc_fix).strip()
+                    if sc_u:
+                        if not sc_u.lower().startswith("<script"):
+                            sc_u = f"<script>\n{sc_u}\n</script>"
+                        elif "</script>" not in sc_u.lower():
+                            sc_u = f"{sc_u}\n</script>"
+                        spliced_h = deterministic_polish_and_hoist_html(
+                            self._heal_standalone_web_ui_deterministically(
+                                re.sub(r"</body>", lambda _m: f"{sc_u}\n</body>", body_no_sc, count=1, flags=re.IGNORECASE)
+                            )
+                        )
+                        if len(_collect_all_after_issues(spliced_h)) <= len(after_issues):
+                            new_html = spliced_h
+                else:
+                    self._active_synth_label = f"Verifying & repairing `index.html`"
+                    fix2, m2, b2 = self._call_slm_text(
+                        system_prompt=sys_prompt,
+                        user_prompt=(
+                            "Fix these remaining issues and output the complete valid `index.html` inside ```html ... ```:\n- "
+                            + "\n- ".join(after_issues)
+                            + f"\n\nDraft HTML:\n```html\n{new_html[:4600]}\n```"
+                        ),
+                        role="primary",
+                        reasoning_effort=reasoning_effort,
+                        max_tokens=1350 if constrained else 2200,
+                        temperature=0.08,
+                    )
+                    if m2:
+                        model_id = m2
+                    if b2:
+                        backend = b2
+                    cand2 = _extract_and_complete_draft(fix2)
+                    if cand2 and "<body" in cand2.lower():
+                        cand2 = deterministic_polish_and_hoist_html(self._heal_standalone_web_ui_deterministically(cand2.strip() + "\n"))
+                        if len(_collect_all_after_issues(cand2)) <= len(after_issues):
+                            new_html = cand2
+                after_issues = _collect_all_after_issues(new_html)
 
             if after_issues and is_loan_calc:
                 _emit("slm_code_interpreter", "Applying verified Loan & EMI Amortization contract repair to guarantee accurate financial UI & calculations...")
@@ -6673,11 +6884,7 @@ process.stdout.write(JSON.stringify({ issues }));
                     new_html = verified_calc
                     after_issues = []
 
-            self._write_file_tracked(project_dir, "index.html", new_html, session_id, run_id)
-            final_disk_files = self._read_existing_project_files(project_dir)
-            test_passed = len(after_issues) == 0
-
-            # Compute +added / -removed line stats for GitHub Copilot-style summary
+            # Compute +added / -removed line stats BEFORE writing, and NEVER report a fake "+0 / -0" fix!
             diff_lines = list(
                 difflib.unified_diff(
                     before_html.splitlines(),
@@ -6689,6 +6896,13 @@ process.stdout.write(JSON.stringify({ issues }));
             )
             added_cnt = sum(1 for dl in diff_lines if dl.startswith("+") and not dl.startswith("+++"))
             removed_cnt = sum(1 for dl in diff_lines if dl.startswith("-") and not dl.startswith("---"))
+            actually_modified = (added_cnt > 0 or removed_cnt > 0)
+
+            if actually_modified:
+                self._write_file_tracked(project_dir, "index.html", new_html, session_id, run_id)
+            final_disk_files = self._read_existing_project_files(project_dir)
+            test_passed = len(after_issues) == 0
+            final_ui_audit = audit_and_simulate_web_ui(new_html, project_hint=domain_hint)
 
             swm = get_session_workspace_manager()
             is_ephemeral_ws = swm.is_ephemeral_path(project_dir)
@@ -6696,25 +6910,36 @@ process.stdout.write(JSON.stringify({ issues }));
                 project_dir=project_dir,
                 proj_slug=proj_slug,
                 final_disk_files=final_disk_files,
-                edited_paths=["index.html"],
+                edited_paths=["index.html"] if actually_modified else [],
                 create_zip=True,
                 session_id=session_id,
             )
 
-            md_parts: List[str] = [f"### Fixed & Updated `{proj_name}` (`index.html` · `+{added_cnt}` / `-{removed_cnt}` lines)", ""]
+            if actually_modified:
+                md_parts: List[str] = [f"### Fixed & Updated `{proj_name}` (`index.html` · `+{added_cnt}` / `-{removed_cnt}` lines)", ""]
+            elif not found_issues and test_passed:
+                md_parts = [f"### Audited & Verified `{proj_name}` (`index.html` · `0` defects · UI `{final_ui_audit.design_score}/100`)", ""]
+            else:
+                md_parts = [f"### Inspected `{proj_name}` (`index.html` · No diff applied yet)", ""]
+
             if found_issues:
-                md_parts.append("#### What Went Wrong")
+                md_parts.append("#### Root Causes Identified")
                 for iss in found_issues:
                     md_parts.append(f"- {iss}")
                 md_parts.append("")
-            md_parts.append("#### What Changed")
-            md_parts.append(f"- **`index.html`** (`+{added_cnt}` added, `-{removed_cnt}` removed): Applied fix for *\"{clean_inst}\"*.")
-            if found_issues:
-                md_parts.append("- Repaired inline `<script>` syntax, verified every button/input event handler is defined, and aligned DOM IDs and CSS layout.")
+
+            if actually_modified:
+                md_parts.append("#### What Changed")
+                md_parts.append(f"- **`index.html`** (`+{added_cnt}` added, `-{removed_cnt}` removed): {effective_edit_brief}")
+            else:
+                md_parts.append("#### Audit Summary")
+                md_parts.append("- No file lines were modified (`0` diff lines).")
+
             md_parts.extend([
                 "",
                 "#### Verification",
-                f"- **Status:** {'PASSED — 0 HTML/JS syntax or DOM handler issues' if test_passed else '; '.join(after_issues)}",
+                f"- **Status:** {'PASSED — 0 HTML/JS/DOM defects' if test_passed else '; '.join(after_issues)}",
+                f"- **UI Design Score:** `{final_ui_audit.design_score}/100`",
                 f"- **Local File:** `{os.path.join(project_dir, 'index.html')}`",
             ])
 
@@ -6724,10 +6949,10 @@ process.stdout.write(JSON.stringify({ issues }));
                 "project_name": proj_name,
                 "project_slug": proj_slug,
                 "project_dir": project_dir,
+                "original_goal": orig_goal,
                 "curated_spec": curated_spec,
                 "dev_permission_granted": True,
             })
-            final_ui_audit = audit_and_simulate_web_ui(new_html, project_hint=domain_hint)
             return next_state, ArchitectTurnResult(
                 markdown_response="\n".join(md_parts),
                 mode="iterative_slm_edit",
@@ -6857,9 +7082,10 @@ process.stdout.write(JSON.stringify({ issues }));
                 )
             elif is_form_req:
                 domain_prompt_addon = (
-                    " IMPORTANT: Build a clean, structured interactive Form specifically tailored to the requested domain "
-                    "(with logical field groups, `<label for=...>` paired with empty `<input value=\"\">` / `<select>` controls, "
-                    "inline client-side field validation, live summary or estimate card where applicable, and an interactive submit handler displaying a formatted confirmation summary)."
+                    " IMPORTANT: Design a modern, high-craft studio Form Card specifically tailored to this domain: "
+                    "1) Header with `<span class=\"badge\">...</span>`, ONE `<h1>` title, and `<p class=\"subtitle\">...</p>`; "
+                    "2) Group related inputs into clean 2-column rows (`<div class=\"grid-2\"><div><label for=\"...\">...</label><input ... value=\"\"></div>...</div>`) — style `input, select, textarea` uniformly (`width:100%`), NEVER style only `input[type=\"text\"]`, and NEVER repeat the `<h1>` heading; "
+                    "3) Include a live interactive summary/estimate preview bar (e.g. estimated monthly payment or readiness summary updating `oninput`) plus a primary submit button and formatted confirmation card `#statusMsg`."
                 )
             else:
                 domain_prompt_addon = ""
@@ -6873,9 +7099,9 @@ process.stdout.write(JSON.stringify({ issues }));
             conv_note = f"\nContext from earlier turns:\n{conversation_context[:500]}\n" if (conversation_context or "").strip() else ""
             if constrained:
                 sys_prompt = (
-                    "You are a Principal Frontend Engineer. Output ONE complete, responsive, self-contained `index.html` inside ```html ... ``` (ZERO external CDNs). "
-                    "CSS BUDGET: Define `:root{--bg:#f8fafc;--surface:#ffffff;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--accent:#2563eb}` and write EVERY CSS selector on ONE single line (max 12 CSS lines total, NO CSS comments, close `</style>` immediately). "
-                    "HTML & JS RULES: Keep initial inputs empty (`value=\"\"`), define EVERY `onclick`/`onsubmit`/`oninput` handler at TOP-LEVEL `<script>` scope, match every `getElementById` to an existing HTML `id`, and update `<div>`/`<span>` via `.textContent` before `</body></html>`."
+                    "You are a Principal Frontend & UI Product Designer. Output ONE complete, modern, responsive, self-contained `index.html` inside ```html ... ``` (ZERO external CDNs). "
+                    "CSS BUDGET: Define `:root{--bg:#f1f5f9;--surface:#ffffff;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--accent:#2563eb}` and write EVERY CSS selector on ONE single line (max 14 CSS lines, style `input:not([type=checkbox]):not([type=radio]),select,textarea{width:100%;...}` uniformly, include `.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}`, NO CSS comments, close `</style>` immediately). "
+                    "HTML & JS RULES: Render ONE `<main class=\"card\">` with ONE `<h1>`, keep initial inputs empty (`value=\"\"`), define EVERY `onclick`/`onsubmit`/`oninput` handler at TOP-LEVEL `<script>` scope, match every `getElementById` to an existing HTML `id`, and update `<div>`/`<span>` via `.textContent` before `</body></html>`."
                     + domain_prompt_addon
                 )
             else:
@@ -6946,6 +7172,30 @@ process.stdout.write(JSON.stringify({ issues }));
                         errs.append(cd)
                 return errs
 
+            def _merge_html_continuation(prefix_doc: str, cont_doc: str) -> str:
+                """Merges an HTML continuation without ever duplicating `<head>`, `<body>`, `<form>`, or `<h1>` blocks."""
+                c_strip = (cont_doc or "").strip()
+                if not c_strip:
+                    return prefix_doc
+                c_low = c_strip.lower()
+                p_low = (prefix_doc or "").lower()
+                # If continuation emitted a full standalone HTML document from <!DOCTYPE / <html with <body, use it directly
+                if (c_low.startswith("<!doctype") or c_low.startswith("<html")) and "<body" in c_low and "</html>" in c_low:
+                    return c_strip
+                # If continuation restarted at <body, splice at prefix's <body
+                if "<body" in c_low and "<body" in p_low:
+                    b_p = p_low.find("<body")
+                    b_c = c_low.find("<body")
+                    return prefix_doc[:b_p] + c_strip[b_c:]
+                # If continuation restarted at <h1 or <form that already exists in prefix, splice at that anchor
+                for anchor in ("<h1", "<form"):
+                    if anchor in c_low and anchor in p_low:
+                        a_p = p_low.find(anchor)
+                        a_c = c_low.find(anchor)
+                        if a_c < 180:
+                            return prefix_doc[:a_p] + c_strip[a_c:]
+                return merge_continuation_text(prefix_doc, c_strip)
+
             # Check for mid-stream cutoff BEFORE deterministic tag-closing appends `</body></html>` and masks truncation!
             html_norm = _normalize_nested_script_tags(html_code)
             low_pre = html_norm.lower()
@@ -6977,7 +7227,7 @@ process.stdout.write(JSON.stringify({ issues }));
                 if cont_clean0.strip():
                     if low_pre.rfind("<script") > low_pre.rfind("</script>"):
                         cont_clean0 = re.sub(r"^\s*<script\b[^>]*>\s*", "", cont_clean0, flags=re.IGNORECASE)
-                    html_norm = _normalize_nested_script_tags(merge_continuation_text(html_norm, cont_clean0))
+                    html_norm = _normalize_nested_script_tags(_merge_html_continuation(html_norm, cont_clean0))
 
             html_code = deterministic_polish_and_hoist_html(
                 self._heal_standalone_web_ui_deterministically(html_norm)
@@ -7014,7 +7264,7 @@ process.stdout.write(JSON.stringify({ issues }));
                         if html_code.lower().rfind("<script") > html_code.lower().rfind("</script>"):
                             cont_clean = re.sub(r"^\s*<script\b[^>]*>\s*", "", cont_clean, flags=re.IGNORECASE)
                         html_code = deterministic_polish_and_hoist_html(
-                            self._heal_standalone_web_ui_deterministically(_normalize_nested_script_tags(merge_continuation_text(html_code, cont_clean)))
+                            self._heal_standalone_web_ui_deterministically(_normalize_nested_script_tags(_merge_html_continuation(html_code, cont_clean)))
                         )
                 elif is_js_only_defect:
                     # Surgical `<script>`-only repair (~250 tokens instead of 1,450-token full-HTML rewrite — 4x faster & zero truncation risk!)
@@ -7043,7 +7293,7 @@ process.stdout.write(JSON.stringify({ issues }));
                             sc_clean = f"<script>\n{sc_clean}\n</script>"
                         elif "</script>" not in sc_clean.lower():
                             sc_clean = f"{sc_clean}\n</script>"
-                        spliced = re.sub(r"</body>", f"{sc_clean}\n</body>", body_without_scripts, count=1, flags=re.IGNORECASE)
+                        spliced = re.sub(r"</body>", lambda _m: f"{sc_clean}\n</body>", body_without_scripts, count=1, flags=re.IGNORECASE)
                         cand_js_fixed = deterministic_polish_and_hoist_html(
                             self._heal_standalone_web_ui_deterministically(_normalize_nested_script_tags(spliced))
                         )
@@ -9868,7 +10118,7 @@ process.stdout.write(JSON.stringify({ issues }));
                 diag_errors=diag_errors,
                 step_callback=step_callback,
                 reasoning_effort=reasoning_effort,
-                max_iterations=3,
+                max_iterations=1 if self._is_constrained_cpu() else 3,
                 target_score=85,
                 canvas_observations=(None if frontend_edited else canvas_observations),
                 user_guidance=guidance_with_obs,
@@ -10005,7 +10255,12 @@ process.stdout.write(JSON.stringify({ issues }));
                     },
                 )
 
-        if ok_diag and (edit_ui_report is None or edit_ui_report.get("passed")):
+        no_lines_changed = (diff_summary.get("total_added", 0) == 0 and diff_summary.get("total_removed", 0) == 0)
+        if no_lines_changed and ok_diag:
+            edit_heading = f"## 🔍 Workspace Audit Complete (0 Diff Lines Needed): **{proj_name}**"
+        elif no_lines_changed:
+            edit_heading = f"## ⚠️ Workspace Inspection Found Remaining Issues (No Patch Applied): **{proj_name}**"
+        elif ok_diag and (edit_ui_report is None or edit_ui_report.get("passed")):
             edit_heading = f"## ✨ Iterative SLM Update Verified: **{proj_name}**"
         elif ok_diag:
             edit_heading = f"## ✨ Iterative SLM Update Applied (Tests Passed, UI Needs Polish): **{proj_name}**"
@@ -10118,6 +10373,25 @@ process.stdout.write(JSON.stringify({ issues }));
                 step_callback(agent, msg)
 
         all_now = self._read_existing_project_files(project_dir)
+        if (
+            self._is_constrained_cpu()
+            and "index.html" in all_now
+            and not any(k.endswith((".py", ".js", ".mjs", ".cjs", ".ts")) for k in all_now)
+        ):
+            return self._edit_standalone_client_web_ui(
+                project_dir=project_dir,
+                proj_name=proj_name,
+                proj_slug=proj_slug,
+                curated_spec=curated_spec,
+                state=state,
+                clean_inst=(instruction or "Check and upgrade UI design, layout, and interactivity").strip(),
+                existing_files=all_now,
+                canvas_observations=canvas_observations,
+                session_id=session_id,
+                run_id=run_id,
+                step_callback=step_callback,
+                reasoning_effort=reasoning_effort,
+            )
         before_files = dict(all_now)
         html_entry = find_html_entry_rel(all_now)
         if not html_entry:
@@ -10143,9 +10417,19 @@ process.stdout.write(JSON.stringify({ issues }));
                 },
             )
 
+        # Pre-apply deterministic Studio UI foundation & duplicate-heading deduplication immediately
+        from ..verifiers.ui_design_critic import deterministic_polish_and_hoist_html
+
+        pre_healed_files: set = set()
+        if html_entry in all_now:
+            polished_entry = deterministic_polish_and_hoist_html(all_now[html_entry])
+            if polished_entry and polished_entry != all_now[html_entry]:
+                self._write_file_tracked(project_dir, html_entry, polished_entry, session_id, run_id)
+                all_now[html_entry] = polished_entry
+                pre_healed_files.add(html_entry)
+
         _emit("slm_vision_parser", f"Rendering `{proj_name}` on Canvas and auditing UI layout, runtime & interactions...")
         ok_diag, diag_errors, test_stdout, tests_run, test_ms = self._run_phase_diagnostics(project_dir, all_now)
-        pre_healed_files: set = set()
         if not ok_diag and diag_errors:
             _emit(
                 "slm_code_interpreter",
@@ -10171,7 +10455,10 @@ process.stdout.write(JSON.stringify({ issues }));
         total_phases_now = int((state or {}).get("total_phases") or saved_spec.get("total_phases") or 1)
         lifecycle_now = str((state or {}).get("stage") or "completed")
         explicit_design_upgrade = bool(_DESIGN_UPGRADE_INTENT_RE.search(instruction or ""))
-        eff_max_iters = max(max_iterations, 4) if explicit_design_upgrade else max_iterations
+        if self._is_constrained_cpu():
+            eff_max_iters = 1
+        else:
+            eff_max_iters = max(max_iterations, 4) if explicit_design_upgrade else max_iterations
 
         (
             all_now,

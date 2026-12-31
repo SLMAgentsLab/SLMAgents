@@ -3165,7 +3165,15 @@ function appendMessageElementToViewport(role, text, attachments = [], routedAgen
           const img = document.createElement("img");
           img.src = att.data;
           img.alt = att.name;
+          img.title = "Click to view full image";
           img.className = "msg-att-img";
+          img.onclick = () => {
+            const w = window.open("", "_blank");
+            if (w) {
+              w.document.write(`<!DOCTYPE html><html><head><title>${att.name || "Preview"}</title><style>body{margin:0;background:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh}img{max-width:96vw;max-height:96vh;border-radius:10px;box-shadow:0 20px 50px rgba(0,0,0,.5)}</style></head><body><img src="${att.data}" alt="Preview"/></body></html>`);
+              w.document.close();
+            }
+          };
           attWrap.appendChild(img);
         } else {
           const fileChip = document.createElement("div");
@@ -3176,10 +3184,12 @@ function appendMessageElementToViewport(role, text, attachments = [], routedAgen
       });
       row.appendChild(attWrap);
     }
-    const bubble = document.createElement("div");
-    bubble.className = "chat-msg-user-bubble";
-    bubble.textContent = text;
-    row.appendChild(bubble);
+    if (text && String(text).trim()) {
+      const bubble = document.createElement("div");
+      bubble.className = "chat-msg-user-bubble";
+      bubble.textContent = text;
+      row.appendChild(bubble);
+    }
   } else {
     row.className = "chat-msg-row assistant";
     

@@ -889,16 +889,19 @@ html.desktop-app-mode .chat-app-container {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* User Message: Clean right-aligned pill */
+/* User Message: Clean right-aligned stacked attachments + pill */
 .chat-msg-row.user {
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
 }
 
 .chat-msg-user-bubble {
   background: var(--primary-gradient);
   color: #ffffff;
   border-radius: 20px 20px 4px 20px;
-  padding: 12px 18px;
+  padding: 11px 18px;
+  width: fit-content;
   max-width: 82%;
   font-size: 0.93rem;
   line-height: 1.55;
@@ -1293,18 +1296,29 @@ html.desktop-app-mode .chat-app-container {
 /* Attachments */
 .chat-msg-attachments {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 0;
   flex-wrap: wrap;
+  max-width: 82%;
 }
 
 .msg-att-img {
-  max-width: 200px;
-  max-height: 140px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  object-fit: cover;
+  max-width: 240px;
+  max-height: 220px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #f8fafc;
+  object-fit: contain;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.msg-att-img:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.13);
 }
 
 .msg-att-file {

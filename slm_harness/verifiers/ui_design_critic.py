@@ -334,6 +334,95 @@ def deterministic_polish_and_hoist_html(raw_html: str) -> str:
 
         txt = re.sub(r"(<script\b[^>]*>)([\s\S]*?)(</script>)", _hoist_in_script, txt, flags=re.IGNORECASE)
 
+    # Deduplicate accidental repeated `<h1>Title</h1>` opening sections FIRST (e.g. when a small SLM restarts its form header mid-body)
+    h1_matches = list(re.finditer(r"<h1\b[^>]*>([\s\S]*?)</h1>", txt, flags=re.IGNORECASE))
+    if len(h1_matches) >= 2:
+        def _norm_h1(inner: str) -> str:
+            return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", inner or "")).strip().lower()
+
+        first_h1_txt = _norm_h1(h1_matches[0].group(1))
+        for later_m in h1_matches[1:]:
+            if first_h1_txt and _norm_h1(later_m.group(1)) == first_h1_txt:
+                txt = txt[: h1_matches[0].start()] + txt[later_m.start() :]
+                break
+
+    # Align unambiguous form / submit-button / status-container IDs when `<script>` calls `getElementById(...)` or `querySelector('#...')`
+    # on a standard form hook (`loanForm`, `submit-btn`, `statusMsg`) whose `<form>` or `<button type="submit">` omitted or mismatched `id="..."`
+    existing_ids = set(re.findall(r'\bid\s*=\s*["\']([A-Za-z0-9_:\-]+)["\']', txt, flags=re.IGNORECASE))
+    script_bodies = "\n".join(re.findall(r"<script\b[^>]*>([\s\S]*?)</script>", txt, flags=re.IGNORECASE))
+    referenced_ids = list(
+        dict.fromkeys(
+            re.findall(r'getElementById\(\s*["\']([A-Za-z0-9_:\-]+)["\']\s*\)', script_bodies)
+            + re.findall(r'querySelector\(\s*["\']#([A-Za-z0-9_:\-]+)["\']\s*\)', script_bodies)
+        )
+    )
+    ref_set = set(referenced_ids)
+    missing_script_ids = [rid for rid in referenced_ids if rid not in existing_ids and "missing" not in rid.lower()]
+    for mid in missing_script_ids:
+        low_id = mid.lower()
+        # 1) Unambiguous `<form>` missing `id`, sole `<form id="unused">`, or inputs rendered inside `<main>`/`.card`/`.container` without `<form>`
+        if re.search(r"(?:^|[-_])form(?:$|[-_])|form$", low_id):
+            form_tags = list(re.finditer(r"<form\b([^>]*)>", txt, flags=re.IGNORECASE))
+            if len(form_tags) == 1:
+                f_attrs = form_tags[0].group(1)
+                cur_fid_m = re.search(r'\bid\s*=\s*["\']([^"\']+)["\']', f_attrs, flags=re.IGNORECASE)
+                if not cur_fid_m:
+                    txt = txt[: form_tags[0].start()] + f'<form id="{mid}"{f_attrs}>' + txt[form_tags[0].end() :]
+                    existing_ids.add(mid)
+                    continue
+                elif cur_fid_m.group(1) not in ref_set:
+                    new_f_attrs = f_attrs[: cur_fid_m.start()] + f'id="{mid}"' + f_attrs[cur_fid_m.end() :]
+                    txt = txt[: form_tags[0].start()] + f"<form{new_f_attrs}>" + txt[form_tags[0].end() :]
+                    existing_ids.add(mid)
+                    continue
+            elif len(form_tags) == 0 and "<input" in txt.lower():
+                if re.search(r"(<main\b[^>]*>)", txt, flags=re.IGNORECASE) and "</main>" in txt.lower():
+                    txt = re.sub(r"(<main\b[^>]*>)", lambda m: f'{m.group(1)}\n<form id="{mid}">', txt, count=1, flags=re.IGNORECASE)
+                    txt = re.sub(r"</main>", "</form>\n</main>", txt, count=1, flags=re.IGNORECASE)
+                    existing_ids.add(mid)
+                    continue
+                m_first_ctrl = re.search(r"<(?:label|input|select|textarea)\b", txt, flags=re.IGNORECASE)
+                m_last_btn = list(re.finditer(r"</button>", txt, flags=re.IGNORECASE))
+                if m_first_ctrl and m_last_btn and m_last_btn[-1].end() > m_first_ctrl.start():
+                    end_pos = m_last_btn[-1].end()
+                    st_pos = m_first_ctrl.start()
+                    txt = txt[:st_pos] + f'<form id="{mid}">\n' + txt[st_pos:end_pos] + "\n</form>" + txt[end_pos:]
+                    existing_ids.add(mid)
+                    continue
+        # 2) Unambiguous submit `<button>` missing `id` (or carrying an unreferenced `id`)
+        if re.match(r"^(?:submit[-_]?btn|btn[-_]?submit|submit[-_]?button|apply[-_]?btn)$", low_id):
+            if re.search(r'<button\b(?![^>]*\bid\s*=)[^>]*\btype\s*=\s*["\']submit["\']', txt, flags=re.IGNORECASE):
+                txt = re.sub(
+                    r'(<button\b(?![^>]*\bid\s*=)[^>]*\btype\s*=\s*["\']submit["\'])',
+                    rf'\1 id="{mid}"',
+                    txt,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                existing_ids.add(mid)
+                continue
+            if len(re.findall(r"<button\b", txt, flags=re.IGNORECASE)) == 1 and not re.search(r"<button\b[^>]*\bid\s*=", txt, flags=re.IGNORECASE):
+                txt = re.sub(r"<button\b", f'<button id="{mid}"', txt, count=1, flags=re.IGNORECASE)
+                existing_ids.add(mid)
+                continue
+        # 3) Missing form confirmation/status banner container (`statusMsg`, `formStatus`, `confirmationMsg`, `errorMsg`)
+        if (
+            ("<form" in txt.lower() or "<input" in txt.lower())
+            and re.match(
+                r"^(?:status[-_]?msg|status[-_]?message|form[-_]?status|form[-_]?message|submit[-_]?status|confirmation(?:[-_]?msg|[-_]?box)?|error[-_]?msg|feedback[-_]?msg|result(?:[-_]?msg|[-_]?box)?)$",
+                low_id,
+            )
+        ):
+            anchor_tag = "</form>" if "</form>" in txt.lower() else ("</main>" if "</main>" in txt.lower() else "</body>")
+            txt = re.sub(
+                re.escape(anchor_tag),
+                lambda _m: f'<div id="{mid}" class="result-card" aria-live="polite"></div>\n{anchor_tag}',
+                txt,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            existing_ids.add(mid)
+
     # Ensure viewport meta tag in <head>
     if "<head" in txt.lower() and 'name="viewport"' not in txt.lower() and "name='viewport'" not in txt.lower():
         txt = re.sub(
@@ -343,6 +432,74 @@ def deterministic_polish_and_hoist_html(raw_html: str) -> str:
             count=1,
             flags=re.IGNORECASE,
         )
+
+    # Inject low-specificity (`0,0,1` `tag:where(...)`) Studio UI Foundation BEFORE author `<style>`
+    # so every `<input type="email|tel|number|date|file">`, `<select>`, `<textarea>`, `<label>`, card, and CTA
+    # gets modern Stripe/Linear-grade polish even when a small SLM only styles `input[type="text"]` or `* { padding: 0 }`,
+    # while any explicit author tag/class/ID rule later in `<head>` still takes 100% precedence!
+    if "<style" in txt.lower() and "data-slm-ui-foundation" not in txt.lower():
+        author_css = "\n".join(re.findall(r"<style\b[^>]*>([\s\S]*?)</style>", txt, flags=re.IGNORECASE))
+        is_dark_theme = bool(
+            re.search(
+                r"(?:--bg|--background|body\s*\{[^}]*background(?:-color)?)\s*:\s*(?:#0[0-9a-f]{5}|#1[0-9a-f]{5}|#0[0-9a-f]{2}\b|#1[0-9a-f]{2}\b|rgb\(\s*(?:[0-3]?\d)\s*,)",
+                author_css,
+                flags=re.IGNORECASE,
+            )
+        )
+        if is_dark_theme:
+            pal = (
+                "--slm-bg:#0f172a;--slm-bg-grad:radial-gradient(1200px 500px at 50% -10%,rgba(59,130,246,0.16),transparent 65%),#0f172a;"
+                "--slm-surface:#1e293b;--slm-input-bg:#0f172a;--slm-border:#334155;--slm-text:#f8fafc;--slm-muted:#94a3b8;"
+                "--slm-accent:#3b82f6;--slm-accent-2:#2563eb;--slm-ring:rgba(59,130,246,0.28);--slm-shadow:0 24px 54px -14px rgba(2,6,23,0.55);"
+            )
+        else:
+            pal = (
+                "--slm-bg:#f1f5f9;--slm-bg-grad:radial-gradient(1100px 440px at 50% -10%,rgba(37,99,235,0.10),transparent 65%),linear-gradient(180deg,#f8fafc 0%,#f1f5f9 100%);"
+                "--slm-surface:#ffffff;--slm-input-bg:#f8fafc;--slm-border:#cbd5e1;--slm-text:#0f172a;--slm-muted:#475569;"
+                "--slm-accent:#2563eb;--slm-accent-2:#1d4ed8;--slm-ring:rgba(37,99,235,0.18);--slm-shadow:0 20px 48px -14px rgba(15,23,42,0.10),0 2px 6px rgba(15,23,42,0.04);"
+            )
+        foundation_style = (
+            '<style data-slm-ui-foundation="1">\n'
+            f":root{{{pal}}}\n"
+            "*,*::before,*::after{box-sizing:border-box}\n"
+            "body:where(:not([data-raw])){margin:0;min-height:100vh;padding:32px 16px;font-family:Inter,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;"
+            "background:var(--slm-bg-grad);color:var(--slm-text);line-height:1.55;-webkit-font-smoothing:antialiased}\n"
+            "main:where(:not([data-raw])),form:where(body > form){max-width:680px;margin:0 auto;background:var(--slm-surface);border:1px solid var(--slm-border);"
+            "border-radius:18px;padding:30px 32px;box-shadow:var(--slm-shadow)}\n"
+            "div:where(.container,.card,.app-card,.form-card,.wrapper,.panel){max-width:680px;margin:0 auto;background:var(--slm-surface);"
+            "border:1px solid var(--slm-border);border-radius:18px;padding:30px 32px;box-shadow:var(--slm-shadow)}\n"
+            "div:where(.grid-2,.form-grid,.form-row,.row-2,.two-col){display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px 16px;align-items:start}\n"
+            "span:where(.badge,.eyebrow,.pill){display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:0.74rem;font-weight:650;"
+            "letter-spacing:0.02em;background:var(--slm-ring);color:var(--slm-accent);margin-bottom:10px}\n"
+            "h1:where(:not([data-raw])){font-size:1.62rem;font-weight:760;letter-spacing:-0.025em;line-height:1.22;margin:0 0 6px;color:var(--slm-text)}\n"
+            "h2:where(:not([data-raw])),h3:where(:not([data-raw])){font-size:1.02rem;font-weight:680;letter-spacing:-0.01em;margin:20px 0 10px;color:var(--slm-text)}\n"
+            "p:where(.subtitle,.lead,.desc){margin:0 0 20px;font-size:0.92rem;color:var(--slm-muted)}\n"
+            "label:where(:not(.checkbox-item):not(.radio-item)){display:block;font-size:0.83rem;font-weight:600;margin:12px 0 6px;color:var(--slm-text)}\n"
+            "input:where(:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='button']):not([type='submit']):not([type='reset']):not([type='file'])),"
+            "select:where(:not([data-raw])),textarea:where(:not([data-raw])){display:block;width:100%;min-height:44px;padding:10px 14px;font:inherit;font-size:0.93rem;"
+            "color:var(--slm-text);background:var(--slm-input-bg);border:1px solid var(--slm-border);border-radius:10px;outline:none;"
+            "transition:border-color 0.16s ease,box-shadow 0.16s ease,background-color 0.16s ease}\n"
+            "input:where(:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='button']):not([type='submit']):not([type='reset'])):focus,"
+            "select:where(:not([data-raw])):focus,textarea:where(:not([data-raw])):focus{border-color:var(--slm-accent);box-shadow:0 0 0 3.5px var(--slm-ring);background:var(--slm-surface)}\n"
+            "input:where([type='file']){display:block;width:100%;padding:9px 12px;font:inherit;font-size:0.86rem;color:var(--slm-muted);"
+            "background:var(--slm-input-bg);border:1.5px dashed var(--slm-border);border-radius:10px;cursor:pointer}\n"
+            "input:where([type='file'])::file-selector-button{margin-right:12px;padding:7px 13px;border-radius:8px;border:1px solid var(--slm-border);"
+            "background:var(--slm-surface);color:var(--slm-text);font:inherit;font-size:0.82rem;font-weight:600;cursor:pointer}\n"
+            "button:where(:not([data-raw])),input:where([type='submit'],[type='button'],[type='reset']){display:inline-flex;align-items:center;justify-content:center;gap:8px;"
+            "min-height:45px;padding:11px 20px;font:inherit;font-size:0.94rem;font-weight:650;border-radius:11px;border:1px solid transparent;cursor:pointer;"
+            "transition:transform 0.12s ease,box-shadow 0.16s ease,filter 0.16s ease}\n"
+            "button:where([type='submit']),form button:where(:not([type='button']):not([type='reset'])),input:where([type='submit']){width:100%;margin-top:18px;"
+            "background:linear-gradient(135deg,var(--slm-accent),var(--slm-accent-2));color:#ffffff;box-shadow:0 8px 20px -4px rgba(37,99,235,0.38)}\n"
+            "button:where(:not(:disabled)):hover{filter:brightness(1.04);transform:translateY(-0.5px)}\n"
+            "div:where(.summary-box,.estimate-bar,.result-card,#statusMsg:not(:empty),#result:not(:empty)){margin-top:18px;padding:14px 16px;border-radius:12px;"
+            "border:1px solid var(--slm-border);background:var(--slm-input-bg);font-size:0.91rem}\n"
+            "@media (max-width:560px){body:where(:not([data-raw])){padding:16px 10px}main:where(:not([data-raw])),div:where(.container,.card,.app-card,.form-card){padding:20px 18px;border-radius:14px}}\n"
+            "</style>"
+        )
+        if re.search(r"<head\b[^>]*>", txt, flags=re.IGNORECASE):
+            txt = re.sub(r"(<head\b[^>]*>)", lambda m: f"{m.group(1)}\n{foundation_style}", txt, count=1, flags=re.IGNORECASE)
+        else:
+            txt = re.sub(r"(<style\b)", lambda m: f"{foundation_style}\n{m.group(1)}", txt, count=1, flags=re.IGNORECASE)
 
     # Strip stray partial trailing tag fragments like `</html\n` before closing tags
     txt = re.sub(r"</(?:html|body|script|style)\s*$", "", txt.rstrip(), flags=re.IGNORECASE)
@@ -378,9 +535,12 @@ const critical = [];
 const suggestions = [];
 let score = 100;
 
-// 1. Extract CSS & audit visual craft + contrast
+// 1. Extract CSS & audit visual craft + contrast (excluding injected data-slm-ui-foundation reset so author CSS is audited honestly)
 const styleBlocks = [];
-html.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, body) => {
+html.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_, attrs, body) => {
+  if (/\bdata-slm-ui-foundation\b/i.test(String(attrs || ""))) {
+    return "";
+  }
   styleBlocks.push(body);
   return "";
 });
@@ -888,6 +1048,80 @@ if (jsSyntaxOk) {
   }
 
   const domMutated = mutationCounter > beforeInteractMutations;
+
+  // 4. Structural, Visual & Behavioral Completeness X-Ray Invariants (Zero-Loophole Gate)
+  const h1List = allElements
+    .filter((e) => e.tagName === "H1")
+    .map((e) => String(e.textContent || "").replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  const h1Counts = new Map();
+  for (const hTxt of h1List) {
+    const k = hTxt.toLowerCase();
+    h1Counts.set(k, (h1Counts.get(k) || 0) + 1);
+    if (h1Counts.get(k) === 2) {
+      critical.push(`Duplicate <h1> heading rendered multiple times ('${hTxt}') — remove duplicated header/form block.`);
+      score -= 28;
+    }
+  }
+
+  const labelList = allElements
+    .filter((e) => e.tagName === "LABEL")
+    .map((e) => String(e.textContent || "").replace(/[*:\s]+$/g, "").replace(/\s+/g, " ").trim())
+    .filter((s) => s.length >= 4 && !/^(?:yes|no|true|false|male|female|other|none)$/i.test(s));
+  const labelCounts = new Map();
+  for (const lTxt of labelList) {
+    const k = lTxt.toLowerCase();
+    labelCounts.set(k, (labelCounts.get(k) || 0) + 1);
+    if (labelCounts.get(k) === 2) {
+      critical.push(`Duplicate form field label rendered multiple times ('${lTxt}') — remove duplicated form section.`);
+      score -= 24;
+    }
+  }
+
+  const userControls = allElements.filter((e) =>
+    (e.tagName === "INPUT" && !["hidden", "submit", "button", "reset"].includes(String(e.type || "text").toLowerCase())) ||
+    e.tagName === "SELECT" ||
+    e.tagName === "TEXTAREA"
+  );
+  const typedTextControls = userControls.filter((e) =>
+    e.tagName === "INPUT" && ["email", "tel", "number", "date", "password", "url", "search"].includes(String(e.type || "").toLowerCase())
+  );
+  const hasFoundationReset = /\bdata-slm-ui-foundation\b/i.test(html);
+  const stylesTextOnly = /input\s*\[\s*type\s*=\s*["']?text["']?\s*\]/i.test(fullCss);
+  const hasUniversalInputRule = /(?:^|[},]\s*)input\b(?:\s*:not\([^)]*\))*[\s,{][\s\S]{0,220}?\bwidth\s*:\s*100%/i.test(fullCss);
+  if (typedTextControls.length > 0 && stylesTextOnly && !hasUniversalInputRule) {
+    const sampleTypes = Array.from(new Set(typedTextControls.map((e) => e.type))).slice(0, 4).join(", ");
+    if (!hasFoundationReset) {
+      critical.push(`Inconsistent input CSS: input[type="text"] is styled while input[type="${sampleTypes}"] lacks full-width styling and renders as tiny clipped browser boxes.`);
+      score -= 22;
+    } else {
+      suggestions.push(`Style all input types uniformly (input, select, textarea) rather than only input[type="text"] (found ${sampleTypes}).`);
+      score -= 6;
+    }
+  }
+
+  const isStaticShowcase = /\b(?:portfolio|landing\s+page|blog|article|resume\s+page|documentation)\b/i.test(projectHint) && forms.length === 0 && userControls.length === 0;
+  const hasExternalFormAction = forms.some((f) => /^https?:\/\//i.test(String(f.attributes.action || "")));
+  if ((forms.length > 0 || userControls.length >= 2) && buttons.length === 0) {
+    critical.push("Form/UI contains input fields but has zero Submit or Action <button> (HTML appears truncated before the form footer).");
+    score -= 30;
+  }
+  if (!isStaticShowcase && !hasExternalFormAction && (forms.length > 0 || userControls.length >= 2) && scripts.length === 0) {
+    critical.push("Interactive form/UI has zero <script> behavior — add client-side validation and submit/input handlers that update visible output.");
+    score -= 25;
+  }
+
+  // Check for truncated trailing label at the very end of visible body elements (e.g. 'Total Amount Due:' with nothing after it)
+  const visibleBodyEls = allElements.filter((e) => !["HTML", "HEAD", "TITLE", "BODY", "STYLE", "SCRIPT", "MAIN", "FORM", "SECTION"].includes(e.tagName));
+  if (visibleBodyEls.length >= 3) {
+    const lastEl = visibleBodyEls[visibleBodyEls.length - 1];
+    const lastTxt = String(lastEl.textContent || "").trim();
+    if (lastEl.tagName === "LABEL" || (["P", "SPAN", "STRONG", "B"].includes(lastEl.tagName) && /:\s*$/.test(lastTxt) && buttons.length === 0)) {
+      critical.push(`Trailing incomplete field/label at end of <body> ('${lastTxt.slice(0, 48)}') with missing value display or submit button.`);
+      score -= 20;
+    }
+  }
+
   if ((buttons.length > 0 || forms.length > 0) && scripts.length > 0 && !domMutated && critical.length === 0) {
     suggestions.push("Interactive buttons were clicked in simulation without updating any DOM output — ensure event listeners update visible state.");
     score -= 8;
