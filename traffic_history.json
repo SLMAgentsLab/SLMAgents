@@ -2,9 +2,9 @@
   "repo": "SLMAgentsLab/SLMAgents",
   "refresh_cadence": "real-time",
   "tracking_since": "2026-12-06",
-  "updated_at": "2026-12-31T15:52:05Z",
+  "updated_at": "2026-12-31T15:52:36Z",
   "totals": {
-    "unified_total_downloads": 22526,
+    "unified_total_downloads": 22531,
     "recent_30d_downloads": 9656,
     "recent_7d_downloads": 229,
     "recent_24h_downloads": 325,
@@ -17,7 +17,7 @@
     "huggingface_all_time": 2598,
     "huggingface_30d": 2579,
     "ide_plugins_total": 160,
-    "website_installers_total": 1549,
+    "website_installers_total": 1554,
     "stars": 7,
     "forks": 2,
     "watchers": 4
@@ -241,26 +241,26 @@
     "live": true,
     "storage_backend": "sqlite_wal",
     "instance_id": "b346d0cd2607",
-    "updated_at": "2026-12-31T15:51:58Z",
-    "total_downloads": 1549,
-    "downloads_30d": 1549,
-    "downloads_24h": 270,
-    "macos_installer": 30,
-    "windows_installer": 36,
-    "linux_installer": 32,
-    "agent_installers": 1451,
-    "agent_macos": 490,
+    "updated_at": "2026-12-31T15:52:33Z",
+    "total_downloads": 1554,
+    "downloads_30d": 1554,
+    "downloads_24h": 275,
+    "macos_installer": 31,
+    "windows_installer": 37,
+    "linux_installer": 33,
+    "agent_installers": 1453,
+    "agent_macos": 492,
     "agent_windows": 498,
     "agent_linux": 463,
     "by_agent": {
-      "rag": 72,
+      "rag": 73,
       "summarizer": 72,
       "orchestrator": 70,
       "data_analyst": 65,
       "document_parser": 65,
+      "git_repo_manager": 65,
       "sql": 65,
       "code_interpreter": 64,
-      "git_repo_manager": 64,
       "cli": 61,
       "json_cleaner": 60,
       "vision_parser": 59,
@@ -282,7 +282,7 @@
       "harness": 18
     },
     "by_page": {
-      "direct": 1008,
+      "direct": 1013,
       "index.html": 541
     },
     "daily": {
@@ -295,7 +295,7 @@
       "2026-12-28": 176,
       "2026-12-29": 210,
       "2026-12-30": 105,
-      "2026-12-31": 165
+      "2026-12-31": 170
     },
     "sessions": {
       "14a0ec25111b": {
@@ -663,10 +663,10 @@
         }
       },
       "b346d0cd2607": {
-        "macos_installer": 1,
-        "windows_installer": 2,
-        "linux_installer": 4,
-        "agent_macos": 48,
+        "macos_installer": 2,
+        "windows_installer": 3,
+        "linux_installer": 5,
+        "agent_macos": 50,
         "agent_windows": 39,
         "agent_linux": 46,
         "by_agent": {
@@ -677,7 +677,7 @@
           "document_parser": 6,
           "email_assistant": 5,
           "embeddings_server": 5,
-          "git_repo_manager": 4,
+          "git_repo_manager": 5,
           "json_cleaner": 6,
           "math_agent": 4,
           "meeting_summarizer": 5,
@@ -685,7 +685,7 @@
           "orchestrator": 4,
           "pdf_chat": 6,
           "pkb_agent": 4,
-          "rag": 4,
+          "rag": 5,
           "search_orchestrator": 4,
           "security_audit": 5,
           "sql": 4,
@@ -698,11 +698,11 @@
           "web_scraper": 5
         },
         "by_page": {
-          "direct": 58,
+          "direct": 63,
           "index.html": 82
         },
         "daily": {
-          "2026-12-31": 140
+          "2026-12-31": 145
         }
       },
       "b7f0b2ad8d56": {
@@ -779,28 +779,28 @@
         "id": "macos-installer",
         "name": "macOS Standalone Installer",
         "slug": ".dmg / .command \u00b7 Apple Silicon & Intel",
-        "downloads": 30,
+        "downloads": 31,
         "url": "#os-installers"
       },
       {
         "id": "windows-installer",
         "name": "Windows 10 / 11 Setup",
         "slug": ".exe \u00b7 64-bit Portable Runtime",
-        "downloads": 36,
+        "downloads": 37,
         "url": "#os-installers"
       },
       {
         "id": "linux-installer",
         "name": "Linux Standalone AppImage",
         "slug": ".AppImage \u00b7 Ubuntu / Debian / Fedora",
-        "downloads": 32,
+        "downloads": 33,
         "url": "#os-installers"
       },
       {
         "id": "agent-installers",
         "name": "Individual Agent + Harness Bundles",
-        "slug": "macOS (490) \u00b7 Win (498) \u00b7 Linux (463)",
-        "downloads": 1451,
+        "slug": "macOS (492) \u00b7 Win (498) \u00b7 Linux (463)",
+        "downloads": 1453,
         "url": "#os-installers"
       }
     ]
