@@ -196,7 +196,7 @@ class MemoryArena:
         self.eviction_count: int = 0
         self.tier_stepdowns: List[str] = []
         topo = get_cpu_topology()
-        compute_workers = max(2, min(6, topo.performance_cores))
+        compute_workers = max(4, min(8, topo.performance_cores * 2))
         self.scheduler = MultiThreadExecutionScheduler(
             max_compute_workers=compute_workers,
             max_fast_workers=max(4, compute_workers + 2),

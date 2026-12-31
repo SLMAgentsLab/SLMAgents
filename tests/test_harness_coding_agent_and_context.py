@@ -534,7 +534,7 @@ class TestHarnessCodingAgentAndContext(unittest.TestCase):
                 txt, mid, bck = arch._call_slm_text("sys", "user", max_tokens=2400)
                 called_max_toks = mock_rt.return_value.stream.call_args.kwargs.get("max_tokens")
 
-        self.assertLessEqual(called_max_toks, 1150, f"Expected lite cap <= 1150, got {called_max_toks}")
+        self.assertLessEqual(called_max_toks, 1450, f"Expected lite cap <= 1450, got {called_max_toks}")
         self.assertLess(yielded_count["n"], 120, f"Degeneration guard failed to stop loop early (yielded {yielded_count['n']})")
         self.assertIn("class Calc", txt)
         self.assertEqual(mid, "qwen2.5-coder-1.5b-onnx")
@@ -588,6 +588,8 @@ class TestHarnessCodingAgentAndContext(unittest.TestCase):
             "build one web ui calculator",
             "build a pomodoro timer",
             "create a unit converter web ui",
+            "build a home loan application form",
+            "create a customer registration form",
         ):
             self.assertTrue(is_simple_client_web_ui_request(fast_q), f"Expected fast Web UI for: {fast_q!r}")
 
@@ -1099,6 +1101,123 @@ class TestHarnessCodingAgentAndContext(unittest.TestCase):
             )
             self.assertTrue(ide_run_help.get("ok"))
             self.assertEqual(ide_run_help.get("action"), "how_to_run")
+
+    def test_19_home_loan_application_form_and_zero_on_hold_lockup(self) -> None:
+        """
+        Regression test for 'build a home loan application form' 306s 'On hold' stall:
+          1. 'build a home loan application form' routes directly to single-pass `build_fast_web_ui_app`
+             (and does NOT misclassify as a pure calculator keypad/amortization calculator).
+          2. Constrained 2-vCPU (`SPACE_ID`) builds route non-Python Web UIs to `build_fast_web_ui_app`
+             even if a 1.5B ONNX model folder exists on disk.
+          3. Concurrent/superseded requests in the same `session_id` preempt immediately and rotate any
+             wedged lock within <= 2.5s without emitting or stalling on 'On hold'.
+        """
+        import asyncio
+        import threading
+        import time
+        from unittest.mock import patch
+
+        from slm_harness.surfaces.api_server import build_harness_chat_streaming_response
+        from slm_harness.tools.agentic_architect import (
+            AgenticSoftwareArchitect,
+            is_app_or_project_request,
+            is_simple_client_web_ui_request,
+        )
+
+        self.assertTrue(is_app_or_project_request("build a home loan application form"))
+        self.assertTrue(is_simple_client_web_ui_request("build a home loan application form"))
+
+        # Verify single-pass form prompt does NOT inject "Loan / EMI Amortization Calculator"
+        arch = AgenticSoftwareArchitect()
+        captured_prompts = []
+
+        def _fake_slm_form(*, system_prompt: str, user_prompt: str, **kwargs):
+            captured_prompts.append(system_prompt)
+            html_out = (
+                "```html\n<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
+                "<title>Home Loan Application Form</title>"
+                "<style>:root{--bg:#f8fafc;--card:#ffffff;--ink:#0f172a;--accent:#2563eb}"
+                "body{font-family:system-ui;background:var(--bg);color:var(--ink);padding:24px}"
+                ".card{max-width:640px;margin:0 auto;background:var(--card);padding:24px;border-radius:12px}</style></head>"
+                "<body><main class='card'><h1>Home Loan Application Form</h1>"
+                "<form id='loanForm' onsubmit='submitApp(event)'>"
+                "<label for='fullName'>Applicant Full Name</label><input id='fullName' type='text' value='' required>"
+                "<label for='annualIncome'>Annual Income</label><input id='annualIncome' type='number' value='' required>"
+                "<label for='loanAmount'>Requested Loan Amount</label><input id='loanAmount' type='number' value='' required>"
+                "<button type='submit'>Submit Application</button></form>"
+                "<div id='statusMsg'></div>"
+                "<script>function submitApp(e){e.preventDefault();const n=document.getElementById('fullName').value.trim();"
+                "document.getElementById('statusMsg').textContent=n?'Application submitted for '+n:'Enter full name';}</script>"
+                "</body></html>\n```"
+            )
+            return html_out, "qwen3.5-0.8b-gguf", "gguf"
+
+        with patch.object(arch, "_call_slm_text", side_effect=_fake_slm_form):
+            _, res = arch.build_app_seamlessly(
+                user_query="build a home loan application form",
+                explicit_agent_auto_build=True,
+                session_id=f"sess_form_{uuid.uuid4().hex[:6]}",
+                run_id="run_form_test",
+            )
+        self.assertEqual(len(captured_prompts), 1)
+        self.assertNotIn("Amortization Calculator", captured_prompts[0])
+        self.assertIn("interactive Form", captured_prompts[0])
+        self.assertTrue(res.structured_output.get("open_canvas"))
+
+        # Verify bounded preemption / lock rotation when an older worker in the same session is wedged
+        sid = f"sess_preempt_{uuid.uuid4().hex[:6]}"
+        wid1 = f"run_wedged_{uuid.uuid4().hex[:8]}"
+        wid2 = f"run_new_{uuid.uuid4().hex[:8]}"
+        wedged_entered = threading.Event()
+        release_wedged = threading.Event()
+
+        def _fake_run_turn(**kwargs):
+            from slm_harness.kernel.state_machine import TurnOutcome
+
+            rid_cur = kwargs.get("run_id", "")
+            if rid_cur == wid1:
+                wedged_entered.set()
+                release_wedged.wait(timeout=6.0)
+            return TurnOutcome(
+                run_id=rid_cur,
+                session_id=kwargs.get("session_id", sid),
+                final_text=f"Completed {rid_cur}",
+                agent_used="direct_assistant",
+                mode="fast_direct",
+                model_id="qwen3.5-0.8b-gguf",
+                backend="gguf",
+            )
+
+        async def _consume_sse(resp) -> list[str]:
+            chunks = []
+            async for part in resp.body_iterator:
+                chunks.append(part if isinstance(part, str) else part.decode("utf-8"))
+            return chunks
+
+        with patch("slm_harness.surfaces.api_server.get_kernel") as mock_gk:
+            mock_gk.return_value.run_turn.side_effect = _fake_run_turn
+            resp1 = build_harness_chat_streaming_response(
+                session_id=sid,
+                req_id=wid1,
+                message="old stuck turn",
+            )
+            self.assertTrue(wedged_entered.wait(timeout=8.0))
+
+            t_start = time.perf_counter()
+            resp2 = build_harness_chat_streaming_response(
+                session_id=sid,
+                req_id=wid2,
+                message="build a home loan application form",
+            )
+            frames2 = asyncio.run(_consume_sse(resp2))
+            elapsed_new = time.perf_counter() - t_start
+            release_wedged.set()
+            asyncio.run(_consume_sse(resp1))
+
+        joined2 = "".join(frames2)
+        self.assertNotIn("On hold", joined2)
+        self.assertIn(f"Completed {wid2}", joined2)
+        self.assertLess(elapsed_new, 3.2, f"New turn took {elapsed_new:.2f}s behind wedged worker (expected <3.2s)")
 
 
 if __name__ == "__main__":

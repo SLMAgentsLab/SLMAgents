@@ -103,16 +103,17 @@ _BUILD_ACTION_VERB_PAT = (
 _APP_OR_PROJECT_BUILD_RE = re.compile(
     rf"\b{_BUILD_ACTION_VERB_PAT}\b"
     r".*\b(?:website|web[\s\-]*based|web\s*app|webapp|web\s+application|web\s+ui|application|app|platform|dashboard|portal|"
+    r"form|survey|questionnaire|intake|registration|signup|checkout|widget|card|"
     r"test\s+suite|testing\s+studio|test\s+studio|autotest|studio|workbench|playground|microservice|"
     r"service|backend|frontend|fullstack|full[\s\-]*stack|system|project|tool|cli|tracker|calculator|"
     r"manager|organizer|board|kanban|game|editor|analyzer|scanner|inspector|monitor|scheduler|bot|api|"
     r"timer|stopwatch|pomodoro|converter|generator|planner|notes|notepad|notebook|journal|todo|"
     r"checklist|calendar|portfolio|blog|store|shop|ecommerce|crm|chat|messenger|viewer|quiz|flashcards|"
-    r"habit|workout|fitness|budget|expense|invoice|booking|weather|recipe|gallery|landing\s+page|wiki|clone)\b"
+    r"habit|workout|fitness|budget|expense|invoice|receipt|resume|booking|weather|recipe|gallery|landing\s+page|wiki|clone)\b"
     rf"|\b{_BUILD_ACTION_VERB_PAT}\s+(?:me\s+)?something\s+(?:that|to|for)\b"
     r"|\b(?:i\s+(?:want|need)|i'?d\s+like|looking\s+for)\s+(?:to\s+[a-z]{3,8}\s+)?(?:a|an|one)\s+"
     r"(?:web[\s\-]*based|web|interactive|online|local|simple|custom)\s+"
-    r"(?:calculator|converter|timer|stopwatch|pomodoro|app|application|website|tool|dashboard|tracker|game|editor|quiz|planner|studio|portal)\b",
+    r"(?:calculator|converter|timer|stopwatch|pomodoro|form|survey|app|application|website|tool|dashboard|tracker|game|editor|quiz|planner|studio|portal)\b",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -803,6 +804,30 @@ def classify_active_app_query(
     if is_readonly_doc_or_qa_lead and not has_edit_or_behavior_cue:
         return "none"
 
+    # Respect standalone specialist, algorithm/coding, math, SQL, JSON-repair, security, CLI, git, and multi-step DAG queries
+    # whenever the user has NOT explicitly referenced the active app via pronouns (`this app`), project name, or active files (`index.html`).
+    if name_overlap == 0 and not has_file_ref and not has_app_pronoun:
+        is_standalone_specialist_or_dag = bool(
+            re.search(
+                r"\b(?:in\s+(?:python|python3|rust|golang|go|java|c\+\+|typescript|ruby|kotlin|swift)\b|"
+                r"(?:python|rust|golang|java|c\+\+|typescript)\s+(?:script|function|class|module|program|algorithm|code|snippet)\b|"
+                r"fib[ioa]+n[oa]+c+i|lru_cache|memoiz\w*|binary\s+search|merge\s+sort|quick\s*sort|dynamic\s+programming|knapsack|dijkstra|"
+                r"write\s+(?:a\s+|an\s+)?(?:sql|sqlite|postgres)\s+(?:query|select)|select\s+.+\s+from\s+\w+|alembic\s+migration|"
+                r"(?:repair|fix|clean)\s+(?:this\s+|the\s+)?(?:broken|malformed|invalid)\s+json|"
+                r"symbolic\s+(?:derivative|integral)|sympy|eigenvalues?\s+of|"
+                r"conventional\s+(?:git\s+)?commit|git\s+diff|merge\s+conflict|"
+                r"draft\s+(?:an?\s+|a\s+polite\s+)?email|meeting\s+transcript|action\s+items|"
+                r"exact\s+verbatim|pinpoint\s+(?:the\s+)?exact|cosine\s+similarity|384[\s\-]*d|"
+                r"do\s+not\s+(?:use|touch|run|call|invoke)|without\s+(?:touching|using|calling)|"
+                r"simultaneously\s+.+\s+and\s+|first\s+.+\b(?:then|next|finally)\b)\b",
+                q,
+                re.IGNORECASE,
+            )
+            or ("{" in q and re.search(r"\b(?:malformed|trailing|broken\s+json|valid\s+json)\b", q_low))
+        )
+        if is_standalone_specialist_or_dag:
+            return "none"
+
     # Contextual edits, bug reports, UI adjustments, or natural-language feature instructions in the active app workspace
     if _ACTIVE_PROJECT_FOLLOWUP_EDIT_RE.match(q) and len(words) >= 2:
         return "modify"
@@ -843,6 +868,9 @@ _SIMPLE_CLIENT_WEB_UI_RE = re.compile(
     r"\b(?:loan\s+calculat(?:or|er|ed|ion)|mortgage\s+calculat(?:or|er|ed|ion)|emi\s+calculat(?:or|er|ed|ion)|"
     r"bmi\s+calculat(?:or|er|ed|ion)|tip\s+calculat(?:or|er|ed|ion)|scientific\s+calculat(?:or|er|ed|ion)|"
     r"calculat(?:or|er|ed|ion)|unit\s+converter|currency\s+converter|temperature\s+converter|converter|"
+    r"(?:[a-z]+\s+){0,3}form|application\s+form|intake\s+form|registration\s+form|contact\s+form|signup\s+form|"
+    r"booking\s+form|feedback\s+form|survey(?:\s+form|\s+app|\s+ui)?|questionnaire|checkout\s+(?:form|page|ui)|"
+    r"invoice\s+(?:generator|builder|form|maker)|receipt\s+(?:generator|builder|maker)|resume\s+builder|"
     r"pomodoro(?:\s+timer)?|countdown\s+timer|stopwatch|timer|digital\s+clock|world\s+clock|clock|"
     r"color\s+picker|palette\s+generator|password\s+generator|qr\s*(?:code)?\s+generator|"
     r"tic[\s\-]*tac[\s\-]*toe|snake\s+game|2048|memory\s+(?:card\s+)?game|typing\s+(?:speed\s+)?test|"
@@ -1457,6 +1485,8 @@ class AgenticSoftwareArchitect:
         self._cancel_token: Optional[CancellationToken] = cancel_token
         self._step_callback: Optional[Callable[[str, str], None]] = None
         self._active_synth_label: str = ""
+        self._active_run_id: str = ""
+        self._active_session_id: str = ""
 
     @staticmethod
     def _is_constrained_cpu() -> bool:
@@ -1554,11 +1584,13 @@ class AgenticSoftwareArchitect:
         rt = get_runtime()
         constrained = self._is_constrained_cpu()
         use_thinking = bool(enable_thinking and str(reasoning_effort or "").lower() == "high" and not constrained)
-        base_cap = min(int(max_tokens), 1100) if constrained else int(max_tokens)
+        base_cap = min(int(max_tokens), 1450) if constrained else int(max_tokens)
         eff_max_tokens = min(base_cap + 600, 3200) if use_thinking else base_cap
         # Generous safety ceiling so healthy 5-10 tok/s streams finish in 1 shot instead of amputating mid-file
         # and causing expensive retry cascades; StreamDegenerationGuard still stops runaway loops immediately!
-        deadline_sec = 115.0 if constrained else 180.0
+        deadline_sec = 95.0 if constrained else 180.0
+        ev_run_id = (emit_reasoning_meta[0] if emit_reasoning_meta else "") or self._active_run_id or "live_synth"
+        ev_sess_id = (emit_reasoning_meta[1] if emit_reasoning_meta else "") or self._active_session_id or "live_synth"
 
         def _stream_once(tok_limit: int, allow_think: bool) -> Tuple[str, str, str, str]:
             guard = StreamDegenerationGuard()
@@ -1600,9 +1632,11 @@ class AgenticSoftwareArchitect:
                         try:
                             get_event_bus().emit(
                                 EventType.PREFILL_PROGRESS,
-                                "live_synth",
-                                "live_synth",
+                                ev_run_id,
+                                ev_sess_id,
                                 label=label,
+                                prefill_done=int(ch.prefill_done or 0),
+                                prefill_total=int(ch.prefill_total or 0),
                                 tokens=int(ch.prefill_done or 0),
                                 tok_per_sec=0.0,
                                 elapsed_s=round(elapsed, 1),
@@ -1640,8 +1674,8 @@ class AgenticSoftwareArchitect:
                         try:
                             get_event_bus().emit(
                                 EventType.PREFILL_PROGRESS,
-                                "live_synth",
-                                "live_synth",
+                                ev_run_id,
+                                ev_sess_id,
                                 label=label,
                                 tokens=tok_count,
                                 tok_per_sec=round(tps, 1),
@@ -5508,7 +5542,9 @@ const headingSample = (
     .map((e) => String(e.textContent || "").trim())
     .join(" ")
 );
-const isLoanDomain = /(?:^|[^a-z])(?:loan|mortgage|emi|amortization|amortisation)(?:[^a-z]|$)/i.test(projectHint + " " + headingSample);
+const combinedLoanHint = projectHint + " " + headingSample;
+const isApplicationOrIntakeForm = /(?:application\s+form|intake\s+form|registration\s+form|contact\s+form|signup\s+form|booking\s+form|feedback\s+form|survey|questionnaire)/i.test(combinedLoanHint) && !/calculat(?:or|er|ion)/i.test(combinedLoanHint);
+const isLoanDomain = !isApplicationOrIntakeForm && /(?:^|[^a-z])(?:loan|mortgage|emi|amortization|amortisation)(?:[^a-z]|$)/i.test(combinedLoanHint);
 if (isLoanDomain) {
   if (editableInputs.length < 2 || (digitBtnMap.size >= 6 && editableInputs.length < 3)) {
     issues.push(
@@ -6483,6 +6519,10 @@ process.stdout.write(JSON.stringify({ issues }));
 
         prev_cb = self._step_callback
         prev_lbl = self._active_synth_label
+        prev_rid = self._active_run_id
+        prev_sid = self._active_session_id
+        self._active_run_id = run_id
+        self._active_session_id = session_id
         if step_callback is not None:
             self._step_callback = step_callback
 
@@ -6742,6 +6782,10 @@ process.stdout.write(JSON.stringify({ issues }));
 
         prev_cb = self._step_callback
         prev_lbl = self._active_synth_label
+        prev_rid = self._active_run_id
+        prev_sid = self._active_session_id
+        self._active_run_id = run_id
+        self._active_session_id = session_id
         if step_callback is not None:
             self._step_callback = step_callback
 
@@ -6793,43 +6837,69 @@ process.stdout.write(JSON.stringify({ issues }));
                 f"Prepared local project folder `{project_dir}` — synthesizing standalone interactive `index.html` for '{proj_name}'...",
             )
 
-            is_loan_calc_req = bool(re.search(r"\b(?:loan|mortgage|emi|amortiz)\b", f"{proj_name} {q_clean}", re.IGNORECASE))
-            domain_prompt_addon = (
-                " IMPORTANT: This is a Loan / EMI Amortization Calculator (NEVER build a 0-9 arithmetic keypad!). "
-                "Provide numeric `<input value=\"\">` fields for Loan Amount ($), Annual Interest Rate (%), and Loan Term (Years), "
-                "a global `calculateLoan()` function wired to a `Calculate Loan` button and `oninput`, and display Monthly Payment (`M = P * r * (1+r)^n / ((1+r)^n - 1)`), Total Interest, Total Payment, and amortization breakdown."
-                if is_loan_calc_req
-                else ""
+            is_form_req = bool(
+                re.search(
+                    r"\b(?:application\s+form|intake\s+form|registration\s+form|contact\s+form|signup\s+form|"
+                    r"booking\s+form|feedback\s+form|survey(?:\s+form)?|questionnaire|form)\b",
+                    f"{proj_name} {q_clean}",
+                    re.IGNORECASE,
+                )
             )
+            is_loan_calc_req = bool(
+                not is_form_req
+                and re.search(r"\b(?:loan|mortgage|emi|amortiz)\b", f"{proj_name} {q_clean}", re.IGNORECASE)
+            )
+            if is_loan_calc_req:
+                domain_prompt_addon = (
+                    " IMPORTANT: This is a Loan / EMI Amortization Calculator (NEVER build a 0-9 arithmetic keypad!). "
+                    "Provide numeric `<input value=\"\">` fields for Loan Amount ($), Annual Interest Rate (%), and Loan Term (Years), "
+                    "a global `calculateLoan()` function wired to a `Calculate Loan` button and `oninput`, and display Monthly Payment (`M = P * r * (1+r)^n / ((1+r)^n - 1)`), Total Interest, Total Payment, and amortization breakdown."
+                )
+            elif is_form_req:
+                domain_prompt_addon = (
+                    " IMPORTANT: Build a clean, structured interactive Form specifically tailored to the requested domain "
+                    "(with logical field groups, `<label for=...>` paired with empty `<input value=\"\">` / `<select>` controls, "
+                    "inline client-side field validation, live summary or estimate card where applicable, and an interactive submit handler displaying a formatted confirmation summary)."
+                )
+            else:
+                domain_prompt_addon = ""
             from ..verifiers.ui_design_critic import (
                 DESIGN_SYSTEM_PROMPT_ADDON,
                 audit_and_simulate_web_ui,
                 deterministic_polish_and_hoist_html,
             )
 
+            constrained = self._is_constrained_cpu()
             conv_note = f"\nContext from earlier turns:\n{conversation_context[:500]}\n" if (conversation_context or "").strip() else ""
-            sys_prompt = (
-                "You are a Principal Frontend & UI Design Engineer. Output ONE complete, high-craft, responsive, self-contained `index.html` "
-                "(with embedded `<style>` and `<script>`, ZERO external CDNs or libraries). "
-                + DESIGN_SYSTEM_PROMPT_ADDON
-                + " Keep CSS focused (~55–85 lines) so the full `<body>`, interactive `<script>`, and closing `</body></html>` finish cleanly in one pass. "
-                "Include accurate domain logic, clear validation, and empty initial numeric/text inputs (`value=\"\"`)."
-                + domain_prompt_addon
-                + " Output ONLY the complete HTML inside a ```html ... ``` block."
-            )
+            if constrained:
+                sys_prompt = (
+                    "You are a Principal Frontend Engineer. Output ONE complete, responsive, self-contained `index.html` inside ```html ... ``` (ZERO external CDNs). "
+                    "CSS BUDGET: Define `:root{--bg:#f8fafc;--surface:#ffffff;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--accent:#2563eb}` and write EVERY CSS selector on ONE single line (max 12 CSS lines total, NO CSS comments, close `</style>` immediately). "
+                    "HTML & JS RULES: Keep initial inputs empty (`value=\"\"`), define EVERY `onclick`/`onsubmit`/`oninput` handler at TOP-LEVEL `<script>` scope, match every `getElementById` to an existing HTML `id`, and update `<div>`/`<span>` via `.textContent` before `</body></html>`."
+                    + domain_prompt_addon
+                )
+            else:
+                sys_prompt = (
+                    "You are a Principal Frontend & UI Design Engineer. Output ONE complete, high-craft, responsive, self-contained `index.html` "
+                    "(with embedded `<style>` and `<script>`, ZERO external CDNs or libraries). "
+                    + DESIGN_SYSTEM_PROMPT_ADDON
+                    + " Keep CSS focused (~55–85 lines) so the full `<body>`, interactive `<script>`, and closing `</body></html>` finish cleanly in one pass. "
+                    + "Include accurate domain logic, clear validation, and empty initial numeric/text inputs (`value=\"\"`)."
+                    + domain_prompt_addon
+                    + " Output ONLY the complete HTML inside a ```html ... ``` block."
+                )
             user_prompt = (
                 f"Build: {q_clean}{conv_note}\n"
                 "Write the complete, immediately working standalone `index.html` (ending with `</body></html>`) now:"
             )
 
-            constrained = self._is_constrained_cpu()
             self._active_synth_label = f"Synthesizing {proj_name} (`index.html`)"
             raw_html, model_id, backend = self._call_slm_text(
                 system_prompt=sys_prompt,
                 user_prompt=user_prompt,
                 role="primary",
                 reasoning_effort=reasoning_effort,
-                max_tokens=1650 if constrained else 2200,
+                max_tokens=1350 if constrained else 2200,
                 temperature=0.18,
             )
 
@@ -6876,22 +6946,67 @@ process.stdout.write(JSON.stringify({ issues }));
                         errs.append(cd)
                 return errs
 
+            # Check for mid-stream cutoff BEFORE deterministic tag-closing appends `</body></html>` and masks truncation!
+            html_norm = _normalize_nested_script_tags(html_code)
+            low_pre = html_norm.lower()
+            raw_was_truncated = bool(
+                html_norm.strip()
+                and (
+                    "</html>" not in low_pre
+                    or "</body>" not in low_pre
+                    or "<script" not in low_pre
+                    or low_pre.rfind("<script") > low_pre.rfind("</script>")
+                )
+            )
+            if raw_was_truncated:
+                _emit("slm_code_interpreter", f"Completing tail `<script></body></html>` for '{proj_name}'...")
+                self._active_synth_label = f"Completing {proj_name} (`index.html`)"
+                cont_txt0, _, _ = self._call_slm_text(
+                    system_prompt=(
+                        "Continue the truncated HTML file cleanly from the exact cutoff all the way through `</script></body></html>`, "
+                        "defining every global handler referenced by `onclick`/`onsubmit`/`oninput` and matching existing HTML `id`s. "
+                        "Do NOT repeat earlier HTML or re-open `<script>` if already inside `<script>`. Output ONLY the remaining lines."
+                    ),
+                    user_prompt=f"Complete from here to `</body></html>`:\n```html\n{html_norm[-1150:]}\n```",
+                    role="primary",
+                    reasoning_effort=reasoning_effort,
+                    max_tokens=560,
+                    temperature=0.1,
+                )
+                cont_clean0 = _unwrap_code_fence(cont_txt0)
+                if cont_clean0.strip():
+                    if low_pre.rfind("<script") > low_pre.rfind("</script>"):
+                        cont_clean0 = re.sub(r"^\s*<script\b[^>]*>\s*", "", cont_clean0, flags=re.IGNORECASE)
+                    html_norm = _normalize_nested_script_tags(merge_continuation_text(html_norm, cont_clean0))
+
             html_code = deterministic_polish_and_hoist_html(
-                self._heal_standalone_web_ui_deterministically(_normalize_nested_script_tags(html_code))
+                self._heal_standalone_web_ui_deterministically(html_norm)
             )
             diag_errors = _check_standalone_html(html_code)
-            for _fix_attempt in range(2):
+            max_fix_passes = 1 if constrained else 2
+            for _fix_attempt in range(max_fix_passes):
                 if not diag_errors:
                     break
                 _emit("slm_code_interpreter", f"Verifier caught {len(diag_errors)} HTML/JS issue(s) — running fast fix pass {_fix_attempt + 1}...")
-                if html_code.strip() and "truncated" in " ".join(diag_errors).lower():
+                err_blob_low = " ".join(diag_errors).lower()
+                is_js_only_defect = (
+                    "<body" in html_code.lower()
+                    and "</body>" in html_code.lower()
+                    and "unbalanced" not in err_blob_low
+                    and "contrast" not in err_blob_low
+                    and any(
+                        kw in err_blob_low
+                        for kw in ("undefined global function", "syntaxerror", "referenceerror", "typeerror", "getelementbyid", "did not", "button")
+                    )
+                )
+                if html_code.strip() and "truncated" in err_blob_low:
                     self._active_synth_label = f"Completing {proj_name} (`index.html`)"
                     cont_txt, _, _ = self._call_slm_text(
                         system_prompt="Continue the truncated HTML file cleanly from the exact cutoff all the way through `</script></body></html>`. Do NOT re-open `<script>` if already inside `<script>`. Output ONLY the remaining lines.",
                         user_prompt=f"Complete from here to `</body></html>`:\n```html\n{html_code[-1200:]}\n```",
                         role="primary",
                         reasoning_effort=reasoning_effort,
-                        max_tokens=750,
+                        max_tokens=650,
                         temperature=0.1,
                     )
                     cont_clean = _unwrap_code_fence(cont_txt)
@@ -6901,17 +7016,50 @@ process.stdout.write(JSON.stringify({ issues }));
                         html_code = deterministic_polish_and_hoist_html(
                             self._heal_standalone_web_ui_deterministically(_normalize_nested_script_tags(merge_continuation_text(html_code, cont_clean)))
                         )
+                elif is_js_only_defect:
+                    # Surgical `<script>`-only repair (~250 tokens instead of 1,450-token full-HTML rewrite — 4x faster & zero truncation risk!)
+                    body_without_scripts = re.sub(r"<script\b[^>]*>[\s\S]*?</script>", "", html_code, flags=re.IGNORECASE)
+                    body_excerpt = body_without_scripts[max(0, body_without_scripts.lower().find("<body")) :][:2600]
+                    self._active_synth_label = f"Repairing `<script>` logic in {proj_name}"
+                    sc_raw, _, _ = self._call_slm_text(
+                        system_prompt=(
+                            "Output ONLY ONE complete, valid `<script>...</script>` block (under 60 lines) that fixes every listed issue. "
+                            "Define EVERY `onclick`/`onsubmit`/`oninput`/`onchange` handler referenced in the HTML at TOP-LEVEL global scope, "
+                            "reference ONLY `id` attributes that actually exist in the HTML below, prevent form reload with `if (event && event.preventDefault) event.preventDefault()`, "
+                            "and update visible output elements via `.textContent`."
+                        ),
+                        user_prompt=(
+                            "Issues to fix:\n- " + "\n- ".join(diag_errors)
+                            + f"\n\nHTML `<body>` markup:\n```html\n{body_excerpt}\n```\n\nOutput ONLY `<script>...</script>`:"
+                        ),
+                        role="primary",
+                        reasoning_effort=reasoning_effort,
+                        max_tokens=520,
+                        temperature=0.1,
+                    )
+                    sc_clean = _unwrap_code_fence(sc_raw).strip()
+                    if sc_clean:
+                        if not sc_clean.lower().startswith("<script"):
+                            sc_clean = f"<script>\n{sc_clean}\n</script>"
+                        elif "</script>" not in sc_clean.lower():
+                            sc_clean = f"{sc_clean}\n</script>"
+                        spliced = re.sub(r"</body>", f"{sc_clean}\n</body>", body_without_scripts, count=1, flags=re.IGNORECASE)
+                        cand_js_fixed = deterministic_polish_and_hoist_html(
+                            self._heal_standalone_web_ui_deterministically(_normalize_nested_script_tags(spliced))
+                        )
+                        if len(_check_standalone_html(cand_js_fixed)) <= len(diag_errors):
+                            html_code = cand_js_fixed
                 else:
                     self._active_synth_label = f"Fixing JS/HTML in {proj_name} (`index.html`)"
                     fix_raw, _, _ = self._call_slm_text(
                         system_prompt=(
                             "Fix every HTML/CSS/JS issue listed below and output ONE complete, valid standalone `index.html` "
-                            "(with concise CSS under 65 lines where every `var(--...)` is defined in `:root`, every `onclick` handler defined at TOP-LEVEL global `<script>` scope, `.textContent` used for `<div>` displays, and matching `id`s) inside ```html ... ```."
+                            "(with concise CSS under 45 lines where every `var(--...)` is defined in `:root`, every `onclick` handler defined at TOP-LEVEL global `<script>` scope, `.textContent` used for `<div>` displays, and matching `id`s) inside ```html ... ```."
                         ),
                         user_prompt=f"Issues to fix:\n- " + "\n- ".join(diag_errors) + f"\n\nCurrent HTML:\n```html\n{html_code[:5200]}\n```",
                         role="primary",
                         reasoning_effort=reasoning_effort,
-                        max_tokens=1650 if constrained else 2200,
+                        max_tokens=1450 if constrained else 2200,
                         temperature=0.1,
                     )
                     fix_clean = parse_slm_file_blocks(fix_raw).get("index.html") or _unwrap_code_fence(fix_raw)
@@ -7106,6 +7254,8 @@ process.stdout.write(JSON.stringify({ issues }));
         finally:
             self._step_callback = prev_cb
             self._active_synth_label = prev_lbl
+            self._active_run_id = prev_rid
+            self._active_session_id = prev_sid
 
     @staticmethod
     def _has_installed_1_5b_plus_coder() -> bool:
@@ -7144,6 +7294,10 @@ process.stdout.write(JSON.stringify({ issues }));
 
         prev_cb = self._step_callback
         prev_lbl = self._active_synth_label
+        prev_rid = self._active_run_id
+        prev_sid = self._active_session_id
+        self._active_run_id = run_id
+        self._active_session_id = session_id
         if step_callback is not None:
             self._step_callback = step_callback
 
@@ -7451,6 +7605,10 @@ process.stdout.write(JSON.stringify({ issues }));
 
         prev_cb = self._step_callback
         prev_lbl = self._active_synth_label
+        prev_rid = self._active_run_id
+        prev_sid = self._active_session_id
+        self._active_run_id = run_id
+        self._active_session_id = session_id
         if step_callback is not None:
             self._step_callback = step_callback
 
@@ -7993,8 +8151,25 @@ process.stdout.write(JSON.stringify({ issues }));
                     session_id=session_id,
                     run_id=run_id,
                 )
-            if not self._has_installed_1_5b_plus_coder():
-                # On sub-1.5B setups (e.g. only Qwen3.5-0.8B installed), build full-stack Python + Web UI or Web UI fast without 600s 3-phase loops!
+            is_sub_1_5b_active = False
+            try:
+                active_primary_mid = get_config().resolve_model_for_reasoning("primary", reasoning_effort).model_id.lower()
+                is_sub_1_5b_active = "0.8b" in active_primary_mid
+            except Exception:
+                pass
+            if self._is_constrained_cpu() or is_sub_1_5b_active or not self._has_installed_1_5b_plus_coder():
+                # On 2-vCPU cloud containers (HF Spaces / LITE profile) or sub-1.5B setups (`Qwen3.5-0.8B`),
+                # build self-contained interactive Web UIs directly in 1 fast pass instead of multi-minute 3-phase loops!
+                if not is_python_app_req and not is_cli_only_req:
+                    return self.build_fast_web_ui_app(
+                        user_query=q_clean,
+                        active_folder=active_folder,
+                        step_callback=step_callback,
+                        reasoning_effort=reasoning_effort,
+                        session_id=session_id,
+                        run_id=run_id,
+                        conversation_context=conversation_context,
+                    )
                 if has_web_ui_cue or re.search(r"\b(?:dashboard|tracker|manager|organizer|board|kanban|studio|crm|store)\b", q_clean, re.IGNORECASE):
                     return self.build_fast_fullstack_python_web_app(
                         user_query=q_clean,

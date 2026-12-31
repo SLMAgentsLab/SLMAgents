@@ -80,6 +80,7 @@ _RUN_STATE_CACHE: Dict[str, Dict[str, Any]] = {}
 _RUN_STATE_DISK_LOCK = threading.Lock()
 _SESSION_EXEC_LOCKS: Dict[str, threading.Lock] = {}
 _ACTIVE_SESSION_RUNS: Dict[str, str] = {}
+_IN_FLIGHT_RUNS: Dict[str, tuple[threading.Event, threading.Event, Dict[str, Any]]] = {}
 _SESSION_EXEC_LOCKS_GUARD = threading.Lock()
 
 
@@ -617,26 +618,59 @@ def build_harness_chat_streaming_response(
 
     bus = get_event_bus()
     ev_queue = bus.subscribe_run_queue(run_id)
-    worker_done = threading.Event()
-    worker_acquired = threading.Event()
-    outcome_box: Dict[str, Any] = {}
+
+    # Idempotent Run Deduplication:
+    # 1) If `run_id` already finished, stream its persisted terminal payload immediately without re-executing.
+    existing_persisted = _get_run_state(run_id)
+    if existing_persisted.get("status") in ("completed", "cancelled", "error") and existing_persisted.get("payload"):
+        bus.unsubscribe_run_queue(run_id, ev_queue)
+
+        async def _replay_done_sse() -> AsyncIterator[str]:
+            yield f"data: {json.dumps({'type': 'run_started', 'event_type': 'run_started', 'run_id': run_id, 'req_id': run_id, 'session_id': sid}, ensure_ascii=False, default=str)}\n\n"
+            yield f"data: {json.dumps(existing_persisted['payload'], ensure_ascii=False, default=str)}\n\n"
+
+        return StreamingResponse(
+            _replay_done_sse(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # 2) If `run_id` is ALREADY actively running in this server process (e.g. client retry on same req_id),
+    #    attach to the existing worker instead of spawning a duplicate worker that would self-deadlock on sess_lock!
+    attached_existing = False
+    with _SESSION_EXEC_LOCKS_GUARD:
+        in_flight = _IN_FLIGHT_RUNS.get(run_id)
+        if in_flight is not None and not in_flight[0].is_set():
+            worker_done, worker_acquired, outcome_box = in_flight
+            attached_existing = True
+        else:
+            worker_done = threading.Event()
+            worker_acquired = threading.Event()
+            outcome_box = {}
+            _IN_FLIGHT_RUNS[run_id] = (worker_done, worker_acquired, outcome_box)
+
     recorded_thoughts: List[str] = []
     recorded_tokens: List[str] = []
     recorded_reasoning: List[str] = []
-    _save_run_state(
-        run_id,
-        {
-            "status": "running",
-            "run_id": run_id,
-            "session_id": sid,
-            "started_at": time.time(),
-            "thoughts": [],
-            "reasoning": "",
-            "streamed_text": "",
-            "payload": None,
-        },
-        persist_disk=True,
-    )
+    if not attached_existing:
+        _save_run_state(
+            run_id,
+            {
+                "status": "running",
+                "run_id": run_id,
+                "session_id": sid,
+                "started_at": time.time(),
+                "thoughts": [],
+                "reasoning": "",
+                "streamed_text": "",
+                "payload": None,
+            },
+            persist_disk=True,
+        )
 
     def _record_run_event(ev: HarnessEvent) -> None:
         if ev.run_id != run_id:
@@ -685,34 +719,37 @@ def build_harness_chat_streaming_response(
             if recorded_tokens:
                 state_entry["streamed_text"] = "".join(recorded_tokens)
 
-    unsub_recorder = bus.subscribe(_record_run_event)
+    unsub_recorder = (lambda: None) if attached_existing else bus.subscribe(_record_run_event)
+
+    def _preempt_session_run(target_rid: Optional[str], reason: str) -> None:
+        if not target_rid or target_rid == run_id:
+            return
+        get_cancellation_registry().cancel(target_rid, reason=reason)
+        try:
+            get_approval_broker().resolve(target_rid, approved=False)
+        except Exception:
+            pass
+        try:
+            get_clarification_broker().resolve(target_rid, answer="")
+        except Exception:
+            pass
 
     def _worker() -> None:
         cancels = get_cancellation_registry()
         pre_ctok = cancels.create(run_id)
-        sess_lock = _get_session_exec_lock(sid)
+        my_sess_lock = _get_session_exec_lock(sid)
         acquired = False
         try:
-            if not sess_lock.acquire(blocking=False):
-                # Preempt immediately if the previous run in this session lost its SSE subscriber (orphaned run)
+            if not my_sess_lock.acquire(blocking=False):
+                # Immediately preempt any older in-flight run in this session so a new user turn
+                # never stalls behind a stale/half-open proxy request or approval wait.
                 with _SESSION_EXEC_LOCKS_GUARD:
                     prev_rid = _ACTIVE_SESSION_RUNS.get(sid)
-                if prev_rid and prev_rid != run_id and not bus.has_run_subscribers(prev_rid):
-                    cancels.cancel(prev_rid, reason="Superseded by new user request after disconnect")
-                    acquired = sess_lock.acquire(timeout=1.5)
-
-            if not acquired and not sess_lock.acquire(blocking=False):
-                bus.emit(
-                    EventType.STEP_STARTED,
-                    run_id,
-                    sid,
-                    agent=pinned or "SLMOrchestrator",
-                    message="On hold — waiting cleanly for the active request in this session to finish first...",
-                )
-                hold_t0 = time.monotonic()
-                while not acquired:
+                _preempt_session_run(prev_rid, "Superseded by newer active user turn")
+                wait_deadline = time.monotonic() + 2.0
+                while not acquired and time.monotonic() < wait_deadline:
                     if pre_ctok.is_cancelled:
-                        cancel_reason = pre_ctok.reason or "Cancelled while queued on hold"
+                        cancel_reason = pre_ctok.reason or "Cancelled before starting"
                         bus.emit(
                             EventType.RUN_CANCELLED,
                             run_id,
@@ -746,13 +783,20 @@ def build_harness_chat_streaming_response(
                         return
                     with _SESSION_EXEC_LOCKS_GUARD:
                         prev_rid_now = _ACTIVE_SESSION_RUNS.get(sid)
-                    if (
-                        prev_rid_now
-                        and prev_rid_now != run_id
-                        and (not bus.has_run_subscribers(prev_rid_now) or (time.monotonic() - hold_t0) >= 15.0)
-                    ):
-                        cancels.cancel(prev_rid_now, reason="Superseded by newer active user turn")
-                    acquired = sess_lock.acquire(timeout=0.15)
+                    _preempt_session_run(prev_rid_now, "Superseded by newer active user turn")
+                    acquired = my_sess_lock.acquire(timeout=0.1)
+
+                # Hard fail-safe: if a superseded worker is still inside an uninterruptible C load/subprocess
+                # after 2.0s, rotate the session lock so this session NEVER deadlocks in "On hold" state.
+                if not acquired:
+                    fresh_lock = threading.Lock()
+                    fresh_lock.acquire()
+                    with _SESSION_EXEC_LOCKS_GUARD:
+                        stale_rid = _ACTIVE_SESSION_RUNS.get(sid)
+                        _SESSION_EXEC_LOCKS[sid] = fresh_lock
+                    _preempt_session_run(stale_rid, "Detached wedged session worker after preemption timeout")
+                    my_sess_lock = fresh_lock
+                    acquired = True
             else:
                 acquired = True
 
@@ -806,6 +850,7 @@ def build_harness_chat_streaming_response(
                 reasoning_effort=eff_norm,
                 interaction_mode=(interaction_mode or "agent").strip().lower(),
                 clarification_choice=clarification_choice,
+                cancel_token=pre_ctok,
                 client_surface=(client_surface or "desktop").strip().lower(),
                 auto_build=bool(auto_build),
                 active_project_dir=active_project_dir,
@@ -878,9 +923,13 @@ def build_harness_chat_streaming_response(
                     if _ACTIVE_SESSION_RUNS.get(sid) == run_id:
                         _ACTIVE_SESSION_RUNS.pop(sid, None)
                 try:
-                    sess_lock.release()
+                    my_sess_lock.release()
                 except Exception:
                     pass
+            with _SESSION_EXEC_LOCKS_GUARD:
+                cur_inflight = _IN_FLIGHT_RUNS.get(run_id)
+                if cur_inflight is not None and cur_inflight[0] is worker_done:
+                    _IN_FLIGHT_RUNS.pop(run_id, None)
             cancels.remove(run_id)
             try:
                 unsub_recorder()
@@ -888,11 +937,12 @@ def build_harness_chat_streaming_response(
                 pass
             worker_done.set()
 
-    lane = "fast" if (eff_norm == "low" or is_fast_lane_candidate) else "compute"
-    try:
-        get_runtime().arena.scheduler.submit(lane, _worker)
-    except Exception:
-        threading.Thread(target=_worker, daemon=True, name=f"slm-turn-{run_id}").start()
+    if not attached_existing:
+        lane = "fast" if (eff_norm == "low" or is_fast_lane_candidate) else "compute"
+        try:
+            get_runtime().arena.scheduler.submit(lane, _worker)
+        except Exception:
+            threading.Thread(target=_worker, daemon=True, name=f"slm-turn-{run_id}").start()
 
     async def _sse_gen() -> AsyncIterator[str]:
         all_thoughts: List[str] = []
@@ -920,6 +970,33 @@ def build_harness_chat_streaming_response(
                 "rss_mb": get_process_rss_mb(),
             }
         )
+
+        # Replay already-recorded progress when re-attaching to an existing in-flight run_id
+        if attached_existing:
+            snap = _RUN_STATE_CACHE.get(run_id) or {}
+            for th in list(snap.get("thoughts") or []):
+                if th and th not in all_thoughts:
+                    all_thoughts.append(th)
+                    yield _sse(
+                        {
+                            "type": "thought",
+                            "event_type": "step_started",
+                            "thought": th,
+                            "thoughts": all_thoughts,
+                            "routed_agent": routed_agent,
+                            "session_id": sid,
+                            "req_id": run_id,
+                            "run_id": run_id,
+                        }
+                    )
+            snap_reason = str(snap.get("reasoning") or "")
+            if snap_reason:
+                reasoning_parts.append(snap_reason)
+                yield _sse({"type": "reasoning", "event_type": "reasoning_delta", "text": snap_reason, "session_id": sid, "req_id": run_id, "run_id": run_id})
+            snap_stream = str(snap.get("streamed_text") or "")
+            if snap_stream:
+                streamed_text_parts.append(snap_stream)
+                yield _sse({"type": "token", "event_type": "token_delta", "token": snap_stream, "session_id": sid, "req_id": run_id, "run_id": run_id})
 
         last_keepalive = time.monotonic()
         turn_t0_mono = time.monotonic()
@@ -1912,6 +1989,29 @@ def mount_harness_routes(app: FastAPI) -> None:
         except Exception:
             pass
         return {"ok": True, **res}
+
+    @app.post("/api/session/clear")
+    async def clear_session_endpoint(request: Request) -> Dict[str, Any]:
+        """Resets working context for a new or cleared chat session and preempts any orphaned run in that session."""
+        body: Dict[str, Any] = {}
+        try:
+            raw_bytes = await request.body()
+            if raw_bytes:
+                body = json.loads(raw_bytes.decode("utf-8", errors="ignore"))
+        except Exception:
+            body = {}
+        session_id = str(body.get("session_id") or "").strip()
+        if session_id:
+            with _SESSION_EXEC_LOCKS_GUARD:
+                prev_rid = _ACTIVE_SESSION_RUNS.get(session_id)
+            if prev_rid:
+                get_cancellation_registry().cancel(prev_rid, reason="Session cleared by user")
+                try:
+                    get_approval_broker().resolve(prev_rid, approved=False)
+                    get_clarification_broker().resolve(prev_rid, answer="")
+                except Exception:
+                    pass
+        return {"ok": True, "session_id": session_id}
 
     @app.post("/api/harness/session/touch")
     async def touch_session_workspace_endpoint(request: Request) -> Dict[str, Any]:

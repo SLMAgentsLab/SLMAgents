@@ -4926,17 +4926,23 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
           window.activeHarnessRunId = activeRunKey;
           updateHarnessTelemetryPill(data.primary_model ? `${formatPublicModelLabel(data.primary_model)} • starting` : "CPU Running...");
         } else if (data.type === "prefill_progress" && data.payload) {
-          const pd = data.payload.prefill_done || 0;
+          const pd = data.payload.prefill_done || data.payload.tokens || 0;
           const pt = data.payload.prefill_total || 0;
+          const progMsg = data.payload.message ? stripThoughtEmojis(String(data.payload.message)) : "";
           if (pt > 0) {
             updateHarnessTelemetryPill(`Prefill ${pd}/${pt} tok`);
-            if (currentSessionId === targetSessionId) {
-              const activeRow = document.querySelector(`.typing-indicator-row[data-req-id="${reqId}"]`);
-              if (activeRow) {
-                const liveTitle = activeRow.querySelector(".live-thought-title");
-                if (liveTitle) {
-                  liveTitle.innerHTML = `<span>Prefilling context on local CPU (${pd}/${pt} tokens)...</span>`;
-                }
+          } else if (pd > 0) {
+            const rateLbl = data.payload.tok_per_sec ? ` • ${Number(data.payload.tok_per_sec).toFixed(1)} tok/s` : "";
+            updateHarnessTelemetryPill(`${pd} tok${rateLbl}`);
+          }
+          if (currentSessionId === targetSessionId && (pt > 0 || progMsg)) {
+            const activeRow = document.querySelector(`.typing-indicator-row[data-req-id="${reqId}"]`);
+            if (activeRow) {
+              const liveTitle = activeRow.querySelector(".live-thought-title");
+              if (liveTitle) {
+                const titleTxt = progMsg || `Prefilling context on local CPU (${pd}/${pt} tokens)...`;
+                const previewTxt = titleTxt.length > 74 ? `${titleTxt.slice(0, 74)}...` : titleTxt;
+                liveTitle.textContent = `Thought Process · ${previewTxt}`;
               }
             }
           }
@@ -5172,13 +5178,57 @@ async function handleChatSubmit(event, overrideMessage = null, clarificationChoi
         }
       }
 
-      // Automatic recovery: if SSE stream dropped before producing any tokens (e.g. server reload or proxy connection reset),
-      // wait for server readiness and transparently re-run once so the user never sees a premature stream termination error.
+      // Automatic recovery: ONLY re-submit if the original backend run actually died ("interrupted" / "unknown"),
+      // NEVER spawn a competing `_recover1` run if `reqId` is still actively running or already completed!
+      if (!finalPayload && !runWasForceQuit() && (!accumulatedTokens || !accumulatedTokens.trim())) {
+        let origRunStillAlive = false;
+        try {
+          const checkOrigResp = await fetch(resolveRunUrl(`/api/runs/${encodeURIComponent(reqId)}/status`), { cache: "no-store" });
+          if (checkOrigResp && checkOrigResp.ok) {
+            const checkOrigData = await checkOrigResp.json();
+            if (checkOrigData && (checkOrigData.status === "completed" || checkOrigData.status === "cancelled") && checkOrigData.payload) {
+              finalPayload = checkOrigData.payload;
+            } else if (checkOrigData && checkOrigData.status === "running") {
+              origRunStillAlive = true;
+            }
+          }
+        } catch (_) {}
+
+        if (origRunStillAlive && !finalPayload && !runWasForceQuit()) {
+          for (let extraPoll = 0; extraPoll < 600 && !finalPayload && !runWasForceQuit(); extraPoll++) {
+            await waitForScreenWakeOrDelay(450);
+            try {
+              const stOrig = await fetch(resolveRunUrl(`/api/runs/${encodeURIComponent(reqId)}/status`), { cache: "no-store" });
+              if (stOrig.ok) {
+                const stOrigData = await stOrig.json();
+                if (stOrigData && (stOrigData.status === "completed" || stOrigData.status === "cancelled") && stOrigData.payload) {
+                  finalPayload = stOrigData.payload;
+                  break;
+                } else if (stOrigData && stOrigData.status === "error") {
+                  throw createBackendExecutionError(stOrigData.error || "Execution error");
+                } else if (stOrigData && stOrigData.status !== "running") {
+                  break;
+                }
+              }
+            } catch (epErr) {
+              if (!isTransientSleepOrNetworkError(epErr)) throw epErr;
+            }
+          }
+        }
+      }
+
       if (!finalPayload && !runWasForceQuit() && (!accumulatedTokens || !accumulatedTokens.trim())) {
         _handleSseEventPayload({
           type: "thought",
           thought: "Reconnecting to CPU engine & resuming request seamlessly..."
         });
+        try {
+          await fetch(resolveRunUrl(`/api/runs/${encodeURIComponent(reqId)}/cancel`), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reason: "Superseded by reconnect recovery" })
+          });
+        } catch (_) {}
         let serverReady = false;
         for (let readyCheck = 0; readyCheck < 8 && !runWasForceQuit(); readyCheck++) {
           try {

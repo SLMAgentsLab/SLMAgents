@@ -13,6 +13,7 @@ Features:
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import threading
@@ -22,6 +23,7 @@ from typing import Any, Iterator, List, Optional, Sequence
 import numpy as np
 
 from ..config import HarnessConfig, ModelSpec, get_config
+from .arena import CancellationToken
 from .constrained import build_llama_grammar, strip_thinking_blocks
 from .cpu_topology import get_cpu_topology
 from .onnx_cpu import (
@@ -155,6 +157,7 @@ class GGUFCPUBackend:
             raise FileNotFoundError(f"GGUF model file not found: {self.model_path}")
 
         self._lock = threading.Lock()
+        self._active_cancel_token: Optional[CancellationToken] = None
         topo = get_cpu_topology()
         if self.config.n_threads:
             n_threads = int(self.config.n_threads)
@@ -171,7 +174,11 @@ class GGUFCPUBackend:
         n_ctx = min(int(spec.context_length), max(2048, int(self.config.context_window)))
         self.n_ctx = n_ctx
         cfg_chunk = int(self.config.prefill_chunk_size)
-        n_batch = 512 if cfg_chunk == 256 else min(512, max(128, cfg_chunk))
+        if self.config.profile.value == "lite" or topo.physical_cores <= 2:
+            # Fine-grained 128-token prefill batches on 2-vCPU hosts keep prefill responsive & cancellable in <350ms
+            n_batch = min(128, max(64, cfg_chunk))
+        else:
+            n_batch = 512 if cfg_chunk == 256 else min(512, max(128, cfg_chunk))
         n_gpu_layers = 0 if self.config.pure_cpu else -1
         self._cpu_devices_arr = _discover_pure_cpu_ggml_devices() if self.config.pure_cpu else None
 
@@ -240,6 +247,9 @@ class GGUFCPUBackend:
                 and 1 < len(tokens) <= 12
             )
             for i in range(0, len(tokens), llm.n_batch):
+                active_ctok = self._active_cancel_token
+                if active_ctok is not None:
+                    active_ctok.check()
                 batch = tokens[i : min(len(tokens), i + llm.n_batch)]
                 n_past = llm.n_tokens
                 n_toks = len(batch)
@@ -256,6 +266,17 @@ class GGUFCPUBackend:
                 llm._requires_eval = False
 
         llm.eval = _smart_eval  # type: ignore[method-assign]
+
+    @contextlib.contextmanager
+    def _locked_cancel_scope(self, cancel_token: Optional[CancellationToken]) -> Iterator[None]:
+        with self._lock:
+            if cancel_token is not None:
+                cancel_token.check()
+            self._active_cancel_token = cancel_token
+            try:
+                yield
+            finally:
+                self._active_cancel_token = None
 
     def count_tokens(self, text: str) -> int:
         try:
@@ -285,7 +306,7 @@ class GGUFCPUBackend:
         )
 
         prompt_bytes = prompt_str.encode("utf-8", errors="ignore")
-        with self._lock:
+        with self._locked_cancel_scope(req.cancel_token):
             toks = self.llm.tokenize(prompt_bytes, add_bos=False)
             max_ctx = int(self.llm.n_ctx())
             output_reserve = max(256, min(int(req.max_tokens), max(1024, (max_ctx * 45) // 100)))
