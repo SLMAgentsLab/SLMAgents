@@ -2,9 +2,9 @@
   "repo": "SLMAgentsLab/SLMAgents",
   "refresh_cadence": "real-time",
   "tracking_since": "2026-12-06",
-  "updated_at": "2026-12-31T15:51:34Z",
+  "updated_at": "2026-12-31T15:51:45Z",
   "totals": {
-    "unified_total_downloads": 22481,
+    "unified_total_downloads": 22500,
     "recent_30d_downloads": 9656,
     "recent_7d_downloads": 229,
     "recent_24h_downloads": 325,
@@ -17,7 +17,7 @@
     "huggingface_all_time": 2598,
     "huggingface_30d": 2579,
     "ide_plugins_total": 160,
-    "website_installers_total": 1504,
+    "website_installers_total": 1523,
     "stars": 7,
     "forks": 2,
     "watchers": 4
@@ -241,17 +241,17 @@
     "live": true,
     "storage_backend": "sqlite_wal",
     "instance_id": "b346d0cd2607",
-    "updated_at": "2026-12-31T15:51:34Z",
-    "total_downloads": 1504,
-    "downloads_30d": 1504,
-    "downloads_24h": 225,
+    "updated_at": "2026-12-31T15:51:44Z",
+    "total_downloads": 1523,
+    "downloads_30d": 1523,
+    "downloads_24h": 244,
     "macos_installer": 30,
     "windows_installer": 36,
     "linux_installer": 32,
-    "agent_installers": 1406,
-    "agent_macos": 475,
-    "agent_windows": 483,
-    "agent_linux": 448,
+    "agent_installers": 1425,
+    "agent_macos": 482,
+    "agent_windows": 489,
+    "agent_linux": 454,
     "by_agent": {
       "rag": 72,
       "summarizer": 72,
@@ -263,17 +263,17 @@
       "git_repo_manager": 64,
       "cli": 61,
       "json_cleaner": 60,
+      "vision_parser": 59,
       "database_migrator": 57,
-      "vision_parser": 56,
+      "web_scraper": 51,
+      "pdf_chat": 50,
+      "math_agent": 49,
       "embeddings_server": 48,
-      "web_scraper": 48,
-      "pdf_chat": 47,
-      "math_agent": 46,
+      "web_agent": 47,
+      "search_orchestrator": 46,
+      "security_audit": 46,
       "voice_agent": 46,
-      "security_audit": 45,
       "meeting_summarizer": 44,
-      "web_agent": 44,
-      "search_orchestrator": 43,
       "task_planner": 43,
       "email_assistant": 42,
       "translation_hub": 42,
@@ -283,7 +283,7 @@
     },
     "by_page": {
       "direct": 1008,
-      "index.html": 496
+      "index.html": 515
     },
     "daily": {
       "2026-12-22": 153,
@@ -295,7 +295,7 @@
       "2026-12-28": 176,
       "2026-12-29": 210,
       "2026-12-30": 105,
-      "2026-12-31": 120
+      "2026-12-31": 139
     },
     "sessions": {
       "14a0ec25111b": {
@@ -666,9 +666,9 @@
         "macos_installer": 1,
         "windows_installer": 2,
         "linux_installer": 4,
-        "agent_macos": 33,
-        "agent_windows": 24,
-        "agent_linux": 31,
+        "agent_macos": 40,
+        "agent_windows": 30,
+        "agent_linux": 37,
         "by_agent": {
           "cli": 6,
           "code_interpreter": 3,
@@ -679,28 +679,28 @@
           "embeddings_server": 2,
           "git_repo_manager": 4,
           "json_cleaner": 6,
-          "math_agent": 1,
+          "math_agent": 4,
           "meeting_summarizer": 2,
           "orchestrator": 4,
-          "pdf_chat": 3,
+          "pdf_chat": 6,
           "pkb_agent": 1,
           "rag": 4,
-          "search_orchestrator": 1,
-          "security_audit": 2,
+          "search_orchestrator": 4,
+          "security_audit": 3,
           "sql": 4,
           "summarizer": 10,
           "translation_hub": 2,
-          "vision_parser": 2,
+          "vision_parser": 5,
           "voice_agent": 4,
-          "web_agent": 4,
-          "web_scraper": 2
+          "web_agent": 7,
+          "web_scraper": 5
         },
         "by_page": {
           "direct": 58,
-          "index.html": 37
+          "index.html": 56
         },
         "daily": {
-          "2026-12-31": 95
+          "2026-12-31": 114
         }
       },
       "b7f0b2ad8d56": {
@@ -797,8 +797,8 @@
       {
         "id": "agent-installers",
         "name": "Individual Agent + Harness Bundles",
-        "slug": "macOS (475) \u00b7 Win (483) \u00b7 Linux (448)",
-        "downloads": 1406,
+        "slug": "macOS (482) \u00b7 Win (489) \u00b7 Linux (454)",
+        "downloads": 1425,
         "url": "#os-installers"
       }
     ]
