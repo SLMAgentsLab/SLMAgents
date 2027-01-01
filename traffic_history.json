@@ -1,21 +1,21 @@
 {
   "repo": "SLMAgentsLab/SLMAgents",
-  "refresh_cadence": "real-time",
+  "refresh_cadence": "daily",
   "tracking_since": "2026-12-06",
-  "updated_at": "2027-01-01T17:13:38Z",
+  "updated_at": "2027-01-01T17:28:57Z",
   "totals": {
     "unified_total_downloads": 23408,
-    "recent_30d_downloads": 9938,
+    "recent_30d_downloads": 10504,
     "recent_7d_downloads": 242,
-    "recent_24h_downloads": 270,
+    "recent_24h_downloads": 829,
     "total_clones": 4582,
-    "total_unique_cloners_sum": 1204,
+    "total_unique_cloners_sum": 1349,
     "release_downloads": 6,
-    "github_total": 4589,
+    "github_total": 4588,
     "pypi_with_mirrors": 14361,
     "pypi_without_mirrors": 3783,
     "huggingface_all_time": 2645,
-    "huggingface_30d": 2620,
+    "huggingface_30d": 2626,
     "ide_plugins_total": 174,
     "website_installers_total": 1639,
     "stars": 7,
@@ -131,8 +131,8 @@
     "models": [
       {
         "id": "slmagents/SLMAgents-Text2SQL-R1-1.5B-GGUF",
-        "downloads_30d": 1690,
-        "downloads_all_time": 1690,
+        "downloads_30d": 1692,
+        "downloads_all_time": 1692,
         "likes": 0,
         "lastModified": "2026-12-23T11:40:55.000Z"
       },
@@ -145,8 +145,8 @@
       },
       {
         "id": "slmagents/SLMAgents-Text2SQL-R1-1.5B",
-        "downloads_30d": 149,
-        "downloads_all_time": 149,
+        "downloads_30d": 152,
+        "downloads_all_time": 152,
         "likes": 0,
         "lastModified": "2026-12-23T11:41:02.000Z"
       },
@@ -159,8 +159,8 @@
       },
       {
         "id": "slmagents/SLMAgents-Text2SQL-R1-1.5B-ONNX",
-        "downloads_30d": 61,
-        "downloads_all_time": 80,
+        "downloads_30d": 62,
+        "downloads_all_time": 81,
         "likes": 0,
         "lastModified": "2026-12-23T11:40:53.000Z"
       },
@@ -200,32 +200,22 @@
     "antigravity_plugin_id": "slmagents",
     "version": "0.3.0",
     "total_downloads": 174,
-    "downloads_30d": 174,
-    "downloads_24h": 11,
+    "downloads_30d": 108,
+    "downloads_24h": 0,
     "open_vsx_antigravity": 0,
     "vscode_marketplace": 95,
-    "vscode_marketplace_gallery": 95,
-    "verified_ide_activations": 0,
     "github_releases": 13,
     "direct_portal": 66,
-    "direct_vscode_vsix": 31,
-    "direct_antigravity_plugin": 32,
+    "direct_vscode_vsix": 0,
+    "direct_antigravity_plugin": 0,
     "channels": [
       {
         "id": "vscode-marketplace",
         "name": "VS Code Marketplace",
-        "slug": "slmagents.slmagents-coding-studio \u00b7 v0.3.0",
+        "slug": "slmagents.slmagents-coding-studio",
         "downloads": 95,
         "published": true,
         "url": "https://marketplace.visualstudio.com/items?itemName=slmagents.slmagents-coding-studio"
-      },
-      {
-        "id": "direct-and-github",
-        "name": "Direct VSIX & Antigravity Bundle",
-        "slug": "slmagents.ai + GitHub Releases",
-        "downloads": 79,
-        "published": true,
-        "url": "https://github.com/SLMAgentsLab/SLMAgents/releases"
       },
       {
         "id": "open-vsx",
@@ -234,14 +224,22 @@
         "downloads": 0,
         "published": false,
         "url": "https://open-vsx.org/extension/slmagents/slmagents-coding-studio"
+      },
+      {
+        "id": "direct-and-github",
+        "name": "Direct VSIX & Antigravity Bundle",
+        "slug": "slmagents.ai + GitHub Releases",
+        "downloads": 79,
+        "published": true,
+        "url": "https://github.com/SLMAgentsLab/SLMAgents/releases"
       }
     ]
   },
   "website_installers": {
     "live": true,
     "storage_backend": "sqlite_wal",
-    "instance_id": "b346d0cd2607",
-    "updated_at": "2027-01-01T17:13:38Z",
+    "instance_id": "c4bd933577ae",
+    "updated_at": "2027-01-01T17:28:58Z",
     "total_downloads": 1639,
     "downloads_30d": 1639,
     "downloads_24h": 255,
@@ -811,9 +809,9 @@
   "github_repos": [
     {
       "repo": "SLMAgentsLab/SLMAgents",
-      "clones": 4032,
+      "clones": 4582,
       "releases": 6,
-      "total": 4038
+      "total": 4588
     }
   ],
   "source_daily_clones": {
