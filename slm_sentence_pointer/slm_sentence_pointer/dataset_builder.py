@@ -308,7 +308,6 @@ def convert_hf_conversational_datasets(
 
     # 1. HotpotQA Distractor (Exact human-annotated multi-document sentence-ID chains!)
     try:
-        t0 = time.time() if "time" in globals() else 0.0
         hotpot = load_dataset("hotpotqa/hotpot_qa", "distractor", split="train")
         hp_indices = list(range(len(hotpot)))
         rng.shuffle(hp_indices)
