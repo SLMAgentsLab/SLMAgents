@@ -1,25 +1,25 @@
 {
   "repo": "SLMAgentsLab/SLMAgents",
-  "refresh_cadence": "real-time",
+  "refresh_cadence": "daily",
   "tracking_since": "2026-12-06",
-  "updated_at": "2027-01-02T06:17:21Z",
+  "updated_at": "2027-01-02T06:26:22Z",
   "totals": {
     "unified_total_downloads": 23602,
-    "recent_30d_downloads": 10518,
-    "recent_7d_downloads": 242,
-    "recent_24h_downloads": 840,
+    "recent_30d_downloads": 10587,
+    "recent_7d_downloads": 213,
+    "recent_24h_downloads": 104,
     "total_clones": 4582,
     "total_unique_cloners_sum": 1349,
-    "release_downloads": 8,
-    "github_total": 4593,
+    "release_downloads": 10,
+    "github_total": 4592,
     "pypi_with_mirrors": 14470,
-    "pypi_without_mirrors": 3783,
+    "pypi_without_mirrors": 3792,
     "huggingface_all_time": 2645,
     "huggingface_30d": 2626,
     "ide_plugins_total": 179,
     "website_installers_total": 1715,
     "stars": 7,
-    "forks": 2,
+    "forks": 3,
     "watchers": 4
   },
   "pypi": {
@@ -28,99 +28,99 @@
       {
         "name": "slm-orchestrator",
         "day": 2,
-        "week": 20,
-        "month": 150,
-        "with_mirrors": 2973,
-        "without_mirrors": 724,
+        "week": 18,
+        "month": 152,
+        "with_mirrors": 2983,
+        "without_mirrors": 726,
         "live": true
       },
       {
         "name": "slm-rag",
         "day": 3,
-        "week": 42,
-        "month": 192,
-        "with_mirrors": 2925,
-        "without_mirrors": 787,
+        "week": 40,
+        "month": 195,
+        "with_mirrors": 2937,
+        "without_mirrors": 790,
         "live": true
       },
       {
         "name": "slm-summarizer",
-        "day": 2,
-        "week": 20,
-        "month": 123,
-        "with_mirrors": 1522,
+        "day": 0,
+        "week": 13,
+        "month": 122,
+        "with_mirrors": 1530,
         "without_mirrors": 388,
         "live": true
       },
       {
         "name": "slm-cli-agent",
-        "day": 5,
-        "week": 38,
-        "month": 158,
-        "with_mirrors": 1387,
-        "without_mirrors": 406,
+        "day": 2,
+        "week": 37,
+        "month": 159,
+        "with_mirrors": 1397,
+        "without_mirrors": 408,
         "live": true
       },
       {
         "name": "slm-document-parser",
-        "day": 1,
+        "day": 0,
         "week": 13,
-        "month": 123,
-        "with_mirrors": 1248,
+        "month": 122,
+        "with_mirrors": 1257,
         "without_mirrors": 316,
         "live": true
       },
       {
         "name": "slm-code-interpreter",
-        "day": 1,
-        "week": 14,
+        "day": 0,
+        "week": 9,
         "month": 113,
-        "with_mirrors": 1217,
+        "with_mirrors": 1225,
         "without_mirrors": 296,
         "live": true
       },
       {
         "name": "slm-db-migration",
-        "day": 2,
-        "week": 15,
-        "month": 126,
-        "with_mirrors": 1211,
+        "day": 0,
+        "week": 14,
+        "month": 124,
+        "with_mirrors": 1218,
         "without_mirrors": 302,
         "live": true
       },
       {
         "name": "slm-sentence-pointer",
-        "day": 2,
-        "week": 20,
-        "month": 133,
-        "with_mirrors": 453,
-        "without_mirrors": 133,
+        "day": 1,
+        "week": 18,
+        "month": 134,
+        "with_mirrors": 463,
+        "without_mirrors": 134,
         "live": true
       },
       {
         "name": "slm-text-to-sql",
         "day": 1,
-        "week": 19,
-        "month": 144,
-        "with_mirrors": 469,
-        "without_mirrors": 144,
+        "week": 14,
+        "month": 145,
+        "with_mirrors": 479,
+        "without_mirrors": 145,
         "live": true
       },
       {
         "name": "slm-embeddings",
-        "day": 1,
-        "week": 20,
+        "day": 0,
+        "week": 17,
         "month": 150,
-        "with_mirrors": 482,
+        "with_mirrors": 494,
         "without_mirrors": 150,
         "live": true
       },
       {
         "name": "slm-math",
-        "day": 4,
-        "week": 21,
+        "day": 0,
+        "week": 20,
         "month": 137,
-        "with_mirrors": 474,
+        "with_mirrors": 487,
         "without_mirrors": 137,
         "live": true
       }
@@ -200,32 +200,22 @@
     "antigravity_plugin_id": "slmagents",
     "version": "0.3.0",
     "total_downloads": 179,
-    "downloads_30d": 179,
-    "downloads_24h": 4,
+    "downloads_30d": 111,
+    "downloads_24h": 0,
     "open_vsx_antigravity": 0,
     "vscode_marketplace": 98,
-    "vscode_marketplace_gallery": 98,
-    "verified_ide_activations": 0,
     "github_releases": 13,
     "direct_portal": 68,
-    "direct_vscode_vsix": 32,
-    "direct_antigravity_plugin": 33,
+    "direct_vscode_vsix": 0,
+    "direct_antigravity_plugin": 0,
     "channels": [
       {
         "id": "vscode-marketplace",
         "name": "VS Code Marketplace",
-        "slug": "slmagents.slmagents-coding-studio \u00b7 v0.3.0",
+        "slug": "slmagents.slmagents-coding-studio",
         "downloads": 98,
         "published": true,
         "url": "https://marketplace.visualstudio.com/items?itemName=slmagents.slmagents-coding-studio"
-      },
-      {
-        "id": "direct-and-github",
-        "name": "Direct VSIX & Antigravity Bundle",
-        "slug": "slmagents.ai + GitHub Releases",
-        "downloads": 81,
-        "published": true,
-        "url": "https://github.com/SLMAgentsLab/SLMAgents/releases"
       },
       {
         "id": "open-vsx",
@@ -234,14 +224,22 @@
         "downloads": 0,
         "published": false,
         "url": "https://open-vsx.org/extension/slmagents/slmagents-coding-studio"
+      },
+      {
+        "id": "direct-and-github",
+        "name": "Direct VSIX & Antigravity Bundle",
+        "slug": "slmagents.ai + GitHub Releases",
+        "downloads": 81,
+        "published": true,
+        "url": "https://github.com/SLMAgentsLab/SLMAgents/releases"
       }
     ]
   },
   "website_installers": {
     "live": true,
     "storage_backend": "sqlite_wal",
-    "instance_id": "b346d0cd2607",
-    "updated_at": "2027-01-02T06:17:19Z",
+    "instance_id": "abfbd94e20b3",
+    "updated_at": "2027-01-02T06:26:24Z",
     "total_downloads": 1715,
     "downloads_30d": 1715,
     "downloads_24h": 95,
@@ -814,8 +812,8 @@
     {
       "repo": "SLMAgentsLab/SLMAgents",
       "clones": 4582,
-      "releases": 8,
-      "total": 4590
+      "releases": 10,
+      "total": 4592
     }
   ],
   "source_daily_clones": {
@@ -1455,7 +1453,7 @@
     "src_1a26637c5cd9": 0,
     "src_5398d13c20bc": 0,
     "src_85adc2d0ee6c": 0,
-    "src_ce18019ff1b7": 8
+    "src_ce18019ff1b7": 10
   },
   "source_plugin_release_downloads": {
     "src_0a132410089a": 0,
