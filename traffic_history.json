@@ -2,9 +2,9 @@
   "repo": "SLMAgentsLab/SLMAgents",
   "refresh_cadence": "real-time",
   "tracking_since": "2026-12-06",
-  "updated_at": "2027-01-02T04:54:26Z",
+  "updated_at": "2027-01-02T04:55:48Z",
   "totals": {
-    "unified_total_downloads": 23595,
+    "unified_total_downloads": 23596,
     "recent_30d_downloads": 10518,
     "recent_7d_downloads": 242,
     "recent_24h_downloads": 840,
@@ -17,7 +17,7 @@
     "huggingface_all_time": 2645,
     "huggingface_30d": 2626,
     "ide_plugins_total": 179,
-    "website_installers_total": 1708,
+    "website_installers_total": 1709,
     "stars": 7,
     "forks": 2,
     "watchers": 4
@@ -241,17 +241,17 @@
     "live": true,
     "storage_backend": "sqlite_wal",
     "instance_id": "b346d0cd2607",
-    "updated_at": "2027-01-02T04:54:18Z",
-    "total_downloads": 1708,
-    "downloads_30d": 1708,
-    "downloads_24h": 88,
+    "updated_at": "2027-01-02T04:55:39Z",
+    "total_downloads": 1709,
+    "downloads_30d": 1709,
+    "downloads_24h": 89,
     "macos_installer": 37,
     "windows_installer": 44,
     "linux_installer": 37,
-    "agent_installers": 1590,
+    "agent_installers": 1591,
     "agent_macos": 536,
     "agent_windows": 542,
-    "agent_linux": 512,
+    "agent_linux": 513,
     "by_agent": {
       "rag": 81,
       "sql": 78,
@@ -267,7 +267,7 @@
       "vision_parser": 63,
       "web_scraper": 55,
       "embeddings_server": 54,
-      "security_audit": 53,
+      "security_audit": 54,
       "email_assistant": 52,
       "math_agent": 52,
       "pdf_chat": 52,
@@ -282,7 +282,7 @@
       "harness": 22
     },
     "by_page": {
-      "direct": 1121,
+      "direct": 1122,
       "index.html": 587
     },
     "daily": {
@@ -297,7 +297,7 @@
       "2026-12-30": 105,
       "2026-12-31": 236,
       "2027-01-01": 35,
-      "2027-01-02": 53
+      "2027-01-02": 54
     },
     "sessions": {
       "14a0ec25111b": {
@@ -670,7 +670,7 @@
         "linux_installer": 9,
         "agent_macos": 94,
         "agent_windows": 83,
-        "agent_linux": 95,
+        "agent_linux": 96,
         "by_agent": {
           "cli": 12,
           "code_interpreter": 12,
@@ -690,7 +690,7 @@
           "pkb_agent": 8,
           "rag": 13,
           "search_orchestrator": 8,
-          "security_audit": 10,
+          "security_audit": 11,
           "sql": 17,
           "summarizer": 16,
           "task_planner": 7,
@@ -701,13 +701,13 @@
           "web_scraper": 9
         },
         "by_page": {
-          "direct": 171,
+          "direct": 172,
           "index.html": 128
         },
         "daily": {
           "2026-12-31": 211,
           "2027-01-01": 35,
-          "2027-01-02": 53
+          "2027-01-02": 54
         }
       },
       "b7f0b2ad8d56": {
@@ -804,8 +804,8 @@
       {
         "id": "agent-installers",
         "name": "Individual Agent + Harness Bundles",
-        "slug": "macOS (536) \u00b7 Win (542) \u00b7 Linux (512)",
-        "downloads": 1590,
+        "slug": "macOS (536) \u00b7 Win (542) \u00b7 Linux (513)",
+        "downloads": 1591,
         "url": "#os-installers"
       }
     ]
