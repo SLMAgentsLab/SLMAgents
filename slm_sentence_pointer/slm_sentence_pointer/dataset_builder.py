@@ -26,6 +26,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .debrander import DomainDebrander
 from .segmenter import DiscourseSentenceSegmenter, SegmentedSentence
+import time
 
 
 VERDICT_LABELS: Tuple[str, ...] = (
