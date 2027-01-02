@@ -2,9 +2,9 @@
   "repo": "SLMAgentsLab/SLMAgents",
   "refresh_cadence": "real-time",
   "tracking_since": "2026-12-06",
-  "updated_at": "2027-01-01T23:59:55Z",
+  "updated_at": "2027-01-02T00:00:06Z",
   "totals": {
-    "unified_total_downloads": 23427,
+    "unified_total_downloads": 23432,
     "recent_30d_downloads": 10518,
     "recent_7d_downloads": 242,
     "recent_24h_downloads": 840,
@@ -16,8 +16,8 @@
     "pypi_without_mirrors": 3783,
     "huggingface_all_time": 2645,
     "huggingface_30d": 2626,
-    "ide_plugins_total": 177,
-    "website_installers_total": 1653,
+    "ide_plugins_total": 179,
+    "website_installers_total": 1656,
     "stars": 7,
     "forks": 2,
     "watchers": 4
@@ -199,17 +199,17 @@
     "extension_id": "slmagents.slmagents-coding-studio",
     "antigravity_plugin_id": "slmagents",
     "version": "0.3.0",
-    "total_downloads": 177,
-    "downloads_30d": 177,
-    "downloads_24h": 11,
+    "total_downloads": 179,
+    "downloads_30d": 179,
+    "downloads_24h": 4,
     "open_vsx_antigravity": 0,
     "vscode_marketplace": 98,
     "vscode_marketplace_gallery": 98,
     "verified_ide_activations": 0,
     "github_releases": 13,
-    "direct_portal": 66,
-    "direct_vscode_vsix": 31,
-    "direct_antigravity_plugin": 32,
+    "direct_portal": 68,
+    "direct_vscode_vsix": 32,
+    "direct_antigravity_plugin": 33,
     "channels": [
       {
         "id": "vscode-marketplace",
@@ -223,7 +223,7 @@
         "id": "direct-and-github",
         "name": "Direct VSIX & Antigravity Bundle",
         "slug": "slmagents.ai + GitHub Releases",
-        "downloads": 79,
+        "downloads": 81,
         "published": true,
         "url": "https://github.com/SLMAgentsLab/SLMAgents/releases"
       },
@@ -241,13 +241,13 @@
     "live": true,
     "storage_backend": "sqlite_wal",
     "instance_id": "b346d0cd2607",
-    "updated_at": "2027-01-01T23:59:47Z",
-    "total_downloads": 1653,
-    "downloads_30d": 1653,
-    "downloads_24h": 269,
-    "macos_installer": 36,
-    "windows_installer": 41,
-    "linux_installer": 35,
+    "updated_at": "2027-01-02T00:00:00Z",
+    "total_downloads": 1656,
+    "downloads_30d": 1656,
+    "downloads_24h": 36,
+    "macos_installer": 37,
+    "windows_installer": 42,
+    "linux_installer": 36,
     "agent_installers": 1541,
     "agent_macos": 521,
     "agent_windows": 525,
@@ -283,7 +283,7 @@
     },
     "by_page": {
       "direct": 1104,
-      "index.html": 549
+      "index.html": 552
     },
     "daily": {
       "2026-12-22": 153,
@@ -296,7 +296,8 @@
       "2026-12-29": 210,
       "2026-12-30": 105,
       "2026-12-31": 236,
-      "2027-01-01": 33
+      "2027-01-01": 35,
+      "2027-01-02": 1
     },
     "sessions": {
       "14a0ec25111b": {
@@ -664,9 +665,9 @@
         }
       },
       "b346d0cd2607": {
-        "macos_installer": 7,
-        "windows_installer": 7,
-        "linux_installer": 7,
+        "macos_installer": 8,
+        "windows_installer": 8,
+        "linux_installer": 8,
         "agent_macos": 79,
         "agent_windows": 66,
         "agent_linux": 78,
@@ -701,11 +702,12 @@
         },
         "by_page": {
           "direct": 154,
-          "index.html": 90
+          "index.html": 93
         },
         "daily": {
           "2026-12-31": 211,
-          "2027-01-01": 33
+          "2027-01-01": 35,
+          "2027-01-02": 1
         }
       },
       "b7f0b2ad8d56": {
@@ -782,21 +784,21 @@
         "id": "macos-installer",
         "name": "macOS Standalone Installer",
         "slug": ".dmg / .command \u00b7 Apple Silicon & Intel",
-        "downloads": 36,
+        "downloads": 37,
         "url": "#os-installers"
       },
       {
         "id": "windows-installer",
         "name": "Windows 10 / 11 Setup",
         "slug": ".exe \u00b7 64-bit Portable Runtime",
-        "downloads": 41,
+        "downloads": 42,
         "url": "#os-installers"
       },
       {
         "id": "linux-installer",
         "name": "Linux Standalone AppImage",
         "slug": ".AppImage \u00b7 Ubuntu / Debian / Fedora",
-        "downloads": 35,
+        "downloads": 36,
         "url": "#os-installers"
       },
       {
