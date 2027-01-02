@@ -2,9 +2,9 @@
   "repo": "SLMAgentsLab/SLMAgents",
   "refresh_cadence": "real-time",
   "tracking_since": "2026-12-06",
-  "updated_at": "2027-01-02T02:32:49Z",
+  "updated_at": "2027-01-02T03:55:25Z",
   "totals": {
-    "unified_total_downloads": 23589,
+    "unified_total_downloads": 23590,
     "recent_30d_downloads": 10518,
     "recent_7d_downloads": 242,
     "recent_24h_downloads": 840,
@@ -17,7 +17,7 @@
     "huggingface_all_time": 2645,
     "huggingface_30d": 2626,
     "ide_plugins_total": 179,
-    "website_installers_total": 1702,
+    "website_installers_total": 1703,
     "stars": 7,
     "forks": 2,
     "watchers": 4
@@ -241,12 +241,12 @@
     "live": true,
     "storage_backend": "sqlite_wal",
     "instance_id": "b346d0cd2607",
-    "updated_at": "2027-01-02T02:32:41Z",
-    "total_downloads": 1702,
-    "downloads_30d": 1702,
-    "downloads_24h": 82,
+    "updated_at": "2027-01-02T03:55:20Z",
+    "total_downloads": 1703,
+    "downloads_30d": 1703,
+    "downloads_24h": 83,
     "macos_installer": 37,
-    "windows_installer": 43,
+    "windows_installer": 44,
     "linux_installer": 37,
     "agent_installers": 1585,
     "agent_macos": 535,
@@ -282,7 +282,7 @@
       "harness": 22
     },
     "by_page": {
-      "direct": 1115,
+      "direct": 1116,
       "index.html": 587
     },
     "daily": {
@@ -297,7 +297,7 @@
       "2026-12-30": 105,
       "2026-12-31": 236,
       "2027-01-01": 35,
-      "2027-01-02": 47
+      "2027-01-02": 48
     },
     "sessions": {
       "14a0ec25111b": {
@@ -666,7 +666,7 @@
       },
       "b346d0cd2607": {
         "macos_installer": 8,
-        "windows_installer": 9,
+        "windows_installer": 10,
         "linux_installer": 9,
         "agent_macos": 93,
         "agent_windows": 81,
@@ -701,13 +701,13 @@
           "web_scraper": 9
         },
         "by_page": {
-          "direct": 165,
+          "direct": 166,
           "index.html": 128
         },
         "daily": {
           "2026-12-31": 211,
           "2027-01-01": 35,
-          "2027-01-02": 47
+          "2027-01-02": 48
         }
       },
       "b7f0b2ad8d56": {
@@ -791,7 +791,7 @@
         "id": "windows-installer",
         "name": "Windows 10 / 11 Setup",
         "slug": ".exe \u00b7 64-bit Portable Runtime",
-        "downloads": 43,
+        "downloads": 44,
         "url": "#os-installers"
       },
       {
